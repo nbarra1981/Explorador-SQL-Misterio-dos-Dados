@@ -2,7 +2,7 @@
 
 Um protótipo desapareceu da Sala Segura durante a madrugada. As pistas estão todas numa base de dados e só se chega ao responsável a escrever SQL.
 
-O **Explorador SQL** é uma aplicação educativa para praticar consultas `SELECT` em MySQL através de uma investigação em cinco níveis. Funciona no browser, sem instalar um servidor de bases de dados e sem criar contas de aluno. Foi pensada para a **UFCD 02830 – Desenvolver uma base de dados com linguagem SQL**, do curso profissional de Técnico de Desenvolvimento de Software.
+O **Explorador SQL** é uma aplicação educativa para praticar consultas `SELECT` em MySQL através de uma investigação em cinco níveis. Funciona no navegador, sem instalar um servidor de bases de dados e sem criar contas de aluno. Foi pensada para a **UFCD 02830 – Desenvolver uma base de dados com linguagem SQL**, do curso profissional de Técnico de Desenvolvimento de Software.
 
 **[Abrir a aplicação](https://explorador-sql.ai.studio/)** · [Para professores](#para-professores) · [Correr no teu computador](#correr-no-teu-computador)
 
@@ -32,7 +32,7 @@ O que conta é o resultado e não a forma como a consulta está escrita. Um `JOI
 | :---: | --- | --- |
 | 1 | Credenciais Elevadas | `SELECT`, `WHERE`, `ORDER BY` |
 | 2 | Pistas da Madrugada | `BETWEEN`, `AND` / `OR`, `LIKE` |
-| 3 | Movimentos na Sala Segura | `INNER JOIN`, aliases |
+| 3 | Movimentos na Sala Segura | `INNER JOIN`, nomes alternativos para as tabelas |
 | 4 | Padrão de Repetição Anómalo | `COUNT(*)`, `GROUP BY`, `HAVING` |
 | 5 | O Confronto Final | Vários `JOIN`, subconsultas, `DISTINCT` |
 
@@ -79,7 +79,7 @@ erDiagram
     }
 ```
 
-O separador **Esquema E-R** mostra as tabelas, uma amostra dos dados e os scripts `CREATE TABLE` e `INSERT`, prontos a copiar para um servidor MySQL.
+O separador **Esquema E-R** mostra as tabelas, uma amostra dos dados e as instruções `CREATE TABLE` e `INSERT`, prontas a copiar para um servidor MySQL.
 
 ### O que a consola aceita
 
@@ -89,8 +89,7 @@ O separador **Esquema E-R** mostra as tabelas, uma amostra dos dados e os script
 
 Os erros aparecem em português, com o número que o MySQL usaria (por exemplo, `ERROR 1146` quando a tabela não existe).
 
-> [!NOTE]
-> Por baixo não está um servidor MySQL. Cada consulta é analisada com a gramática do MySQL, convertida e executada em SQLite dentro do browser. Chega para os cinco níveis, mas funções menos comuns podem não existir ou comportar-se de forma diferente.
+> **Nota:** por baixo não está um servidor MySQL. Cada consulta é analisada com a gramática do MySQL, convertida e executada em SQLite dentro do navegador. Chega para os cinco níveis, mas funções menos comuns podem não existir ou comportar-se de forma diferente.
 
 ## Para professores
 
@@ -102,23 +101,22 @@ O **Dossier Pedagógico** reúne o material de apoio à aula e abre com utilizad
 
 Há duas contas. O **Professor** consulta tudo e altera a sua palavra-passe. O **Root** pode também redefinir a do Professor.
 
-> [!IMPORTANT]
-> A palavra-passe é verificada no browser. Evita que um aluno abra o Dossier por acaso, mas não protege conteúdo confidencial. Não a uses para guardar testes ou dados de alunos.
+> **Importante:** a palavra-passe é verificada no navegador. Evita que um aluno abra o Dossier por acaso, mas não protege conteúdo confidencial. Não a uses para guardar testes ou dados de alunos.
 
 ### Alterar as palavras-passe
 
 | Onde | O que muda |
 | --- | --- |
-| No Dossier, em **Alterar Palavra-passe** | Só o browser em que fizeste a alteração |
-| Com o script abaixo, seguido de nova publicação | Toda a gente que abre a aplicação |
+| No Dossier, em **Alterar Palavra-passe** | Só o navegador em que fizeste a alteração |
+| Com o programa abaixo, seguido de nova publicação | Toda a gente que abre a aplicação |
 
 ```bash
 node scripts/gerar-palavras-passe.mjs --gravar
 ```
 
-O script pede as duas palavras-passe sem as mostrar no ecrã e grava apenas os respetivos hashes em `src/core/teacherAuth.ts`. Exige pelo menos 12 caracteres, porque os hashes ficam públicos no repositório. Escolhe palavras-passe longas e que não uses em mais lado nenhum.
+O programa pede as duas palavras-passe sem as mostrar no ecrã e grava apenas os respetivos resumos criptográficos (*hashes*) em `src/core/teacherAuth.ts`. Exige pelo menos 12 caracteres, porque esses resumos ficam públicos no repositório. Escolhe palavras-passe longas e que não uses em mais lado nenhum.
 
-Quando a nova versão é publicada, as alterações feitas antes em cada browser deixam de valer.
+Quando a nova versão é publicada, as alterações feitas antes em cada navegador deixam de valer.
 
 ## Correr no teu computador
 
@@ -165,7 +163,7 @@ src/
     ├── challenges.ts          Enunciados, dicas e regras de cada nível
     ├── databaseSchema.ts      Tabelas e dados do caso
     ├── mysqlDialect.ts        Análise e conversão de MySQL, bloqueios e mensagens de erro
-    ├── sqlEngine.ts           Execução das consultas no browser
+    ├── sqlEngine.ts           Execução das consultas no navegador
     ├── validator.ts           Comparação do resultado do aluno com o esperado
     ├── pedagogicalContent.ts  Guia SQL e plano de aula
     ├── lessonPlanPdf.ts       PDF do plano de aula
@@ -182,7 +180,7 @@ Feito com [React](https://react.dev/), [TypeScript](https://www.typescriptlang.o
 
 ## Privacidade e acessibilidade
 
-- A aplicação não pede nomes, emails nem números de aluno. O progresso fica guardado apenas no browser (`localStorage`).
+- A aplicação não pede nomes, endereços de correio eletrónico nem números de aluno. O progresso fica guardado apenas no navegador (`localStorage`).
 - As consultas são executadas no próprio computador. O código da aplicação só recorre a um serviço externo, o Google Fonts, para os tipos de letra.
 - Tem modo claro e escuro, navegação por teclado e versão para impressão do relatório.
 
