@@ -1,0 +1,6 @@
+{
+  "name": "Explorador SQL: O Mistério dos Dados",
+  "description": "Aplicação educativa interativa em MySQL (motor local no navegador) para consolidação prática de SQL (UFCD 02830) através da investigação forense de um mistério de dados.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

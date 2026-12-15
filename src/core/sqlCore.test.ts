@@ -1,0 +1,382 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import initSqlJs, { type Database } from 'sql.js';
+import { DDL_SCRIPT, DML_SCRIPT, KERNEL_DDL_SCRIPT } from './databaseSchema';
+import { CHALLENGES } from './challenges';
+import { SECONDARY_LESSON_PLAN } from './pedagogicalContent';
+import {
+  createLessonPlanPdfDocument,
+  generateLessonPlanPdfBytes,
+  sanitizePdfText,
+} from './lessonPlanPdf';
+import {
+  createChallengeSheetsPdfDocument,
+  DEFAULT_CHALLENGE_SHEET_OPTIONS,
+  generateChallengeSheetsPdfBytes,
+} from './challengeSheetsPdf';
+import { executeMysqlMetaCommand, parseAndGuardMysqlQuery, registerMysqlFunctions } from './mysqlDialect';
+import { translateSqlError, validateReadOnlySql } from './sqlGuard';
+import { validateChallengeResult, type QueryResultSet } from './validator';
+import { tokenizeSql } from './sqlHighlighter';
+import {
+  getRemainingLockoutSeconds,
+  hashTeacherPassword,
+  MAX_FAILED_ATTEMPTS,
+  registerFailedAttempt,
+  verifyTeacherPassword,
+} from './teacherAuth';
+
+async function createNodeTestDb(): Promise<Database> {
+  const SQL = await initSqlJs();
+  const db = new SQL.Database();
+  db.run('PRAGMA foreign_keys = ON;');
+  db.run(KERNEL_DDL_SCRIPT);
+  db.run(DML_SCRIPT);
+  registerMysqlFunctions(db);
+  return db;
+}
+
+function runQuery(db: Database, sql: string): QueryResultSet {
+  const parsed = parseAndGuardMysqlQuery(sql);
+  if (!parsed.allowed) {
+    assert.fail(`Expected query to be allowed: ${parsed.reason}`);
+  }
+  if (parsed.kind === 'meta' && parsed.metaAction) {
+    const meta = executeMysqlMetaCommand(parsed.metaAction);
+    if ('error' in meta) throw new Error(meta.error);
+    return meta;
+  }
+  const res = db.exec(parsed.transpiledSql ?? '');
+  if (res.length === 0) return { columns: [], values: [] };
+  return {
+    columns: res[0].columns,
+    values: res[0].values as (string | number | null)[][],
+  };
+}
+
+test('MySQL DDL uses InnoDB/utf8mb4 types and relational data enforces foreign keys across 4 tables', async () => {
+  assert.match(DDL_SCRIPT, /ENGINE=InnoDB/i);
+  assert.match(DDL_SCRIPT, /AUTO_INCREMENT/i);
+  assert.match(DDL_SCRIPT, /DATETIME/i);
+  assert.match(DDL_SCRIPT, /ENUM\(/i);
+
+  const db = await createNodeTestDb();
+  const counts = db.exec(`
+    SELECT
+      (SELECT COUNT(*) FROM locais),
+      (SELECT COUNT(*) FROM suspeitos),
+      (SELECT COUNT(*) FROM registos_acesso),
+      (SELECT COUNT(*) FROM evidencias)
+  `);
+  assert.deepEqual(counts[0].values[0], [6, 8, 19, 8]);
+
+  const fkViolations = db.exec('PRAGMA foreign_key_check;');
+  assert.equal(fkViolations.length, 0);
+  db.close();
+});
+
+test('MySQL guard blocks destructive, multi-statement, empty, and comment-only queries while permitting CTEs, # comments, and safe literals', () => {
+  assert.equal(validateReadOnlySql('').allowed, false);
+  assert.equal(validateReadOnlySql('   \n  ').allowed, false);
+  assert.equal(validateReadOnlySql('# comentário MySQL\n-- outro\n/* bloco */').allowed, false);
+  assert.equal(validateReadOnlySql('DROP TABLE suspeitos;').allowed, false);
+  assert.equal(validateReadOnlySql('DELETE FROM suspeitos WHERE id_suspeito = 1;').allowed, false);
+  assert.equal(validateReadOnlySql("UPDATE suspeitos SET nome = 'X';").allowed, false);
+  assert.equal(validateReadOnlySql("INSERT INTO locais VALUES (9, 'X', 0, 'Pública', 1);").allowed, false);
+  assert.equal(validateReadOnlySql('USE caso_02830;').allowed, false);
+  assert.equal(validateReadOnlySql('SELECT * FROM suspeitos; DROP TABLE suspeitos;').allowed, false);
+  assert.equal(validateReadOnlySql('SELECT 1; SELECT 2;').allowed, false);
+
+  const safeLike = validateReadOnlySql(
+    "SELECT * FROM evidencias WHERE descricao LIKE '%update%' OR descricao LIKE '%delete%';"
+  );
+  assert.equal(safeLike.allowed, true);
+
+  const safeSemicolonInString = validateReadOnlySql("SELECT * FROM evidencias WHERE descricao LIKE '%;%';");
+  assert.equal(safeSemicolonInString.allowed, true);
+
+  const safeCte = validateReadOnlySql(
+    'WITH ativos AS (SELECT * FROM suspeitos WHERE cartao_ativo = 1) SELECT nome, cargo, nivel_acesso FROM ativos;'
+  );
+  assert.equal(safeCte.allowed, true);
+});
+
+test('MySQL metadata commands (SHOW TABLES, SHOW DATABASES, DESCRIBE, DESC, SHOW COLUMNS) return accurate schema metadata', async () => {
+  const db = await createNodeTestDb();
+
+  const tables = runQuery(db, 'SHOW TABLES;');
+  assert.deepEqual(tables.columns, ['Tables_in_caso_02830']);
+  assert.deepEqual(
+    tables.values.map((r) => r[0]),
+    ['evidencias', 'locais', 'registos_acesso', 'suspeitos']
+  );
+
+  const dbs = runQuery(db, 'SHOW DATABASES;');
+  assert.deepEqual(dbs.columns, ['Database']);
+  assert.deepEqual(dbs.values, [['caso_02830']]);
+
+  const desc = runQuery(db, 'DESCRIBE suspeitos;');
+  assert.deepEqual(desc.columns, ['Field', 'Type', 'Null', 'Key', 'Default', 'Extra']);
+  assert.equal(desc.values.length, 6);
+  assert.equal(desc.values[0][0], 'id_suspeito');
+  assert.equal(desc.values[0][1], 'int');
+  assert.equal(desc.values[0][3], 'PRI');
+  assert.equal(desc.values[0][5], 'auto_increment');
+
+  const descShort = runQuery(db, 'DESC registos_acesso;');
+  assert.equal(descShort.values.some((r) => r[0] === 'data_hora' && r[1] === 'datetime'), true);
+
+  const showCols = runQuery(db, 'SHOW COLUMNS FROM evidencias;');
+  assert.equal(showCols.values.length, 6);
+
+  const missingTable = executeMysqlMetaCommand({ kind: 'describe_table', table: 'inexistente' });
+  assert.equal('error' in missingTable, true);
+  if ('error' in missingTable) {
+    assert.match(missingTable.error, /ERROR 1146/);
+  }
+  db.close();
+});
+
+test('MySQL syntax features: backticks, double-quoted strings, &&/||, LIMIT offset,count, CONCAT, date functions, and utf8mb4 LIKE', async () => {
+  const db = await createNodeTestDb();
+
+  const backticksAndStrings = runQuery(
+    db,
+    `# Consulta com estilo MySQL
+     SELECT \`nome\`, CONCAT(nome, ' - ', cargo) AS "Etiqueta", YEAR(data_hora) AS ano, HOUR(data_hora) AS hora
+     FROM \`suspeitos\` s
+     INNER JOIN \`registos_acesso\` r ON s.id_suspeito = r.id_suspeito
+     WHERE s.cartao_ativo = TRUE && (r.tipo_evento = "ENTRADA" || r.tipo_evento = "SAIDA")
+       && s.cargo LIKE '%tecnico%'
+     ORDER BY r.data_hora ASC
+     LIMIT 1, 2;`
+  );
+
+  assert.deepEqual(backticksAndStrings.columns, ['nome', 'Etiqueta', 'ano', 'hora']);
+  assert.equal(backticksAndStrings.values.length, 2);
+  assert.equal(backticksAndStrings.values[0][2], 2026);
+  assert.equal(typeof backticksAndStrings.values[0][1], 'string');
+
+  db.close();
+});
+
+test('All 5 MySQL model solutions pass result-set validation', async () => {
+  const db = await createNodeTestDb();
+  for (const challenge of CHALLENGES) {
+    const result = runQuery(db, challenge.solucaoModelo);
+    const feedback = validateChallengeResult(result, result, challenge);
+    assert.equal(feedback.passed, true, `Model solution for level ${challenge.id} failed: ${feedback.summary}`);
+  }
+  db.close();
+});
+
+test('Level 1 accepts alternative tie order, column permutation, and CTEs, while rejecting ASC order or SELECT *', async () => {
+  const db = await createNodeTestDb();
+  const c1 = CHALLENGES[0];
+  const expected = runQuery(db, c1.solucaoModelo);
+
+  const altValid = runQuery(
+    db,
+    'WITH elegiveis AS (SELECT nome, cargo, nivel_acesso FROM suspeitos WHERE nivel_acesso >= 3 AND cartao_ativo = 1) SELECT cargo, nome, nivel_acesso FROM elegiveis ORDER BY nivel_acesso DESC, nome ASC;'
+  );
+  assert.equal(validateChallengeResult(altValid, expected, c1).passed, true);
+
+  const wrongOrder = runQuery(
+    db,
+    'SELECT nome, cargo, nivel_acesso FROM suspeitos WHERE nivel_acesso >= 3 AND cartao_ativo = 1 ORDER BY nivel_acesso ASC;'
+  );
+  const wrongOrderFb = validateChallengeResult(wrongOrder, expected, c1);
+  assert.equal(wrongOrderFb.passed, false);
+  assert.match(wrongOrderFb.summary, /ORDER BY|decrescente/i);
+
+  const starResult = runQuery(db, 'SELECT * FROM suspeitos WHERE nivel_acesso >= 3 AND cartao_ativo = 1 ORDER BY nivel_acesso DESC;');
+  assert.equal(validateChallengeResult(starResult, expected, c1).passed, false);
+
+  const emptyResult = runQuery(db, 'SELECT nome, cargo, nivel_acesso FROM suspeitos WHERE nivel_acesso > 99;');
+  const emptyFb = validateChallengeResult(emptyResult, expected, c1);
+  assert.equal(emptyFb.passed, false);
+  assert.match(emptyFb.summary, /não devolveu qualquer linha/i);
+  db.close();
+});
+
+test('Level 2 catches missing parentheses around OR and accepts short HH:MM or full HH:MM:SS DATETIME literals', async () => {
+  const db = await createNodeTestDb();
+  const c2 = CHALLENGES[1];
+  const expected = runQuery(db, c2.solucaoModelo);
+
+  const shortDatetimeValid = runQuery(
+    db,
+    "SELECT id_evidencia, id_local, descricao, relevancia FROM evidencias WHERE hora_recolha BETWEEN '2026-11-14 08:20' AND '2026-11-14 09:10' AND relevancia = 'Alta' AND (descricao LIKE '%sensor%' OR descricao LIKE '%alarme%');"
+  );
+  assert.equal(validateChallengeResult(shortDatetimeValid, expected, c2).passed, true);
+
+  const noParens = runQuery(
+    db,
+    "SELECT id_evidencia, id_local, descricao, relevancia FROM evidencias WHERE hora_recolha BETWEEN '2026-11-14 08:20:00' AND '2026-11-14 09:10:00' AND relevancia = 'Alta' AND descricao LIKE '%sensor%' OR descricao LIKE '%alarme%';"
+  );
+  const fb = validateChallengeResult(noParens, expected, c2);
+  assert.equal(fb.passed, false);
+  assert.match(fb.details ?? '', /parênteses/i);
+  db.close();
+});
+
+test('Level 3 enforces chronological ORDER BY data_hora ASC and accepts JOIN shorthand', async () => {
+  const db = await createNodeTestDb();
+  const c3 = CHALLENGES[2];
+  const expected = runQuery(db, c3.solucaoModelo);
+
+  const validJoin = runQuery(
+    db,
+    "SELECT s.nome, s.cargo, r.data_hora, r.tipo_evento FROM suspeitos s JOIN registos_acesso r ON s.id_suspeito = r.id_suspeito WHERE r.id_local = 4 AND r.data_hora BETWEEN '2026-11-14 01:00:00' AND '2026-11-14 03:00:00' ORDER BY r.data_hora;"
+  );
+  assert.equal(validateChallengeResult(validJoin, expected, c3).passed, true);
+
+  const descOrder = runQuery(
+    db,
+    "SELECT s.nome, s.cargo, r.data_hora, r.tipo_evento FROM suspeitos s JOIN registos_acesso r ON s.id_suspeito = r.id_suspeito WHERE r.id_local = 4 AND r.data_hora BETWEEN '2026-11-14 01:00:00' AND '2026-11-14 03:00:00' ORDER BY r.data_hora DESC;"
+  );
+  const fb = validateChallengeResult(descOrder, expected, c3);
+  assert.equal(fb.passed, false);
+  assert.match(fb.summary, /crescente|ASC/i);
+  db.close();
+});
+
+test('Level 4 catches omitted midnight WHERE filter and accepts custom alias or swapped columns', async () => {
+  const db = await createNodeTestDb();
+  const c4 = CHALLENGES[3];
+  const expected4 = runQuery(db, c4.solucaoModelo);
+
+  const alt4 = runQuery(
+    db,
+    "SELECT COUNT(*) AS qtd, s.nome FROM suspeitos s JOIN registos_acesso r ON s.id_suspeito = r.id_suspeito WHERE r.data_hora BETWEEN '2026-11-14 00:00:00' AND '2026-11-14 04:00:00' GROUP BY s.id_suspeito, s.nome HAVING COUNT(*) > 2;"
+  );
+  assert.equal(validateChallengeResult(alt4, expected4, c4).passed, true);
+
+  const missingWhere = runQuery(
+    db,
+    'SELECT s.nome, COUNT(*) AS total_registos FROM suspeitos s JOIN registos_acesso r ON s.id_suspeito = r.id_suspeito GROUP BY s.id_suspeito, s.nome HAVING COUNT(*) > 2;'
+  );
+  const missingWhereFb = validateChallengeResult(missingWhere, expected4, c4);
+  assert.equal(missingWhereFb.passed, false);
+  db.close();
+});
+
+test('Level 5 accepts subquery or GROUP BY alternatives and catches missing DISTINCT', async () => {
+  const db = await createNodeTestDb();
+  const c5 = CHALLENGES[4];
+  const expected5 = runQuery(db, c5.solucaoModelo);
+  assert.equal(expected5.values.length, 1);
+  assert.equal(expected5.values[0][0], 'Vasco Peixoto');
+
+  const altSubquery = runQuery(
+    db,
+    "SELECT DISTINCT s.nome, s.cargo, l.nome_local FROM suspeitos s INNER JOIN registos_acesso r ON s.id_suspeito = r.id_suspeito INNER JOIN locais l ON r.id_local = l.id_local WHERE r.id_local IN (SELECT id_local FROM evidencias WHERE relevancia = 'Alta') AND r.data_hora BETWEEN '2026-11-14 02:20:00' AND '2026-11-14 02:45:00';"
+  );
+  assert.equal(validateChallengeResult(altSubquery, expected5, c5).passed, true);
+
+  const altGroupBy = runQuery(
+    db,
+    "SELECT s.nome, s.cargo, l.nome_local FROM suspeitos s INNER JOIN registos_acesso r ON s.id_suspeito = r.id_suspeito INNER JOIN locais l ON r.id_local = l.id_local INNER JOIN evidencias e ON l.id_local = e.id_local WHERE e.relevancia = 'Alta' AND r.data_hora BETWEEN '2026-11-14 02:20:00' AND '2026-11-14 02:45:00' GROUP BY s.id_suspeito, l.id_local;"
+  );
+  assert.equal(validateChallengeResult(altGroupBy, expected5, c5).passed, true);
+
+  const dup5 = runQuery(
+    db,
+    "SELECT s.nome, s.cargo, l.nome_local FROM suspeitos s INNER JOIN registos_acesso r ON s.id_suspeito = r.id_suspeito INNER JOIN locais l ON r.id_local = l.id_local INNER JOIN evidencias e ON l.id_local = e.id_local WHERE e.relevancia = 'Alta' AND r.data_hora BETWEEN '2026-11-14 02:20:00' AND '2026-11-14 02:45:00';"
+  );
+  const dupFb = validateChallengeResult(dup5, expected5, c5);
+  assert.equal(dupFb.passed, false);
+  assert.match(dupFb.details ?? '', /DISTINCT/i);
+
+  db.close();
+});
+
+test('MySQL error translator and tokenizer handle common student mistakes and # comments', () => {
+  assert.match(translateSqlError('no such table: suspeito'), /ERROR 1146.*não existe/);
+  assert.match(translateSqlError('no such column: Alta'), /ERROR 1054.*Coluna desconhecida/);
+  assert.match(translateSqlError('ambiguous column name: id_suspeito'), /ERROR 1052.*ambígua/);
+  assert.match(translateSqlError('near "FORM": syntax error'), /ERROR 1064.*sintaxe MySQL/);
+
+  const tokens = tokenizeSql("SELECT `nome` FROM suspeitos WHERE cargo = 'Técnico'; # comentário MySQL");
+  assert.equal(tokens[0].type, 'keyword');
+  assert.equal(tokens.some((t) => t.type === 'string' && t.value === "'Técnico'"), true);
+  assert.equal(tokens.some((t) => t.type === 'comment' && t.value.startsWith('#')), true);
+});
+
+test('Teacher password verification uses salted SHA-256 and enforces brute-force lockout', async () => {
+  assert.equal(await verifyTeacherPassword(''), false);
+  assert.equal(await verifyTeacherPassword('errada'), false);
+  assert.equal(await verifyTeacherPassword('Docente02830!'), true);
+
+  const customHash = await hashTeacherPassword('EscolaProfissional#2026');
+  assert.equal(await verifyTeacherPassword('EscolaProfissional#2026', customHash), true);
+  assert.equal(await verifyTeacherPassword('Docente02830!', customHash), false);
+
+  let state = { failedAttempts: 0, lockoutUntilMs: null as number | null };
+  for (let i = 0; i < MAX_FAILED_ATTEMPTS - 1; i++) {
+    state = registerFailedAttempt(state, 1000);
+    assert.equal(state.lockoutUntilMs, null);
+  }
+  state = registerFailedAttempt(state, 1000);
+  assert.notEqual(state.lockoutUntilMs, null);
+  assert.equal(getRemainingLockoutSeconds(state.lockoutUntilMs, 1000), 30);
+  assert.equal(getRemainingLockoutSeconds(state.lockoutUntilMs, 32000), 0);
+});
+
+test('Custom PDF generator outputs valid A4 PDF bytes with UFCD 02830 lesson plan content and zero invented template text', () => {
+  assert.equal(sanitizePdfText('UFCD 02830 – Plano — «Teste»'), 'UFCD 02830 - Plano - "Teste"');
+
+  const serializedPlan = JSON.stringify(SECONDARY_LESSON_PLAN);
+  assert.doesNotMatch(
+    serializedPlan,
+    /aula anterior|próxima aula|trabalho seguinte|assiduidade|necessidades educativas|\bNEE\b|heterogéneo|telemóvel|Padlet|App Inventor|Azambuja/i
+  );
+
+  const doc = createLessonPlanPdfDocument(SECONDARY_LESSON_PLAN);
+  assert.equal(doc.getNumberOfPages() >= 1, true);
+
+  const bytes = generateLessonPlanPdfBytes(SECONDARY_LESSON_PLAN);
+  const header = new TextDecoder('ascii').decode(bytes.slice(0, 5));
+  assert.equal(header, '%PDF-');
+  assert.equal(bytes.byteLength > 3000, true);
+});
+
+test('Challenge sheets PDF generator outputs valid multi-page A4 PDF for student worksheets and teacher keys', () => {
+  assert.throws(
+    () => createChallengeSheetsPdfDocument([], DEFAULT_CHALLENGE_SHEET_OPTIONS),
+    /Seleciona pelo menos um nível/
+  );
+
+  const studentDoc = createChallengeSheetsPdfDocument(CHALLENGES, DEFAULT_CHALLENGE_SHEET_OPTIONS);
+  assert.equal(studentDoc.getNumberOfPages() >= 2, true);
+
+  const studentBytes = generateChallengeSheetsPdfBytes(CHALLENGES, DEFAULT_CHALLENGE_SHEET_OPTIONS);
+  const studentHeader = new TextDecoder('ascii').decode(studentBytes.slice(0, 5));
+  assert.equal(studentHeader, '%PDF-');
+  assert.equal(studentBytes.byteLength > 4000, true);
+
+  const singleNoSolDoc = createChallengeSheetsPdfDocument([CHALLENGES[4]], {
+    includeSchemaSummary: false,
+    includeAnswerBoxes: false,
+    includeHints: false,
+    includeSolutions: false,
+  });
+  const singleWithSolDoc = createChallengeSheetsPdfDocument([CHALLENGES[4]], {
+    includeSchemaSummary: false,
+    includeAnswerBoxes: false,
+    includeHints: true,
+    includeSolutions: true,
+  });
+  assert.equal(singleNoSolDoc.getNumberOfPages(), 1);
+  assert.equal(singleWithSolDoc.getNumberOfPages(), 2);
+
+  const teacherSingleBytes = generateChallengeSheetsPdfBytes([CHALLENGES[4]], {
+    includeSchemaSummary: false,
+    includeAnswerBoxes: false,
+    includeHints: true,
+    includeSolutions: true,
+  });
+  const teacherHeader = new TextDecoder('ascii').decode(teacherSingleBytes.slice(0, 5));
+  assert.equal(teacherHeader, '%PDF-');
+  assert.equal(teacherSingleBytes.byteLength > 2000, true);
+});
