@@ -1,8 +1,5 @@
+// Salt of the legacy (pre-v2) hash format, still accepted by verifyUserHash.
 const TEACHER_SALT = 'explorador-sql-ufcd-02830:';
-
-// Salted SHA-256 digest for legacy single-password fallback compatibility.
-export const DEFAULT_TEACHER_HASH =
-  'bd335ea4374ed9abc460d001c5d5b239c180d3468005d64559016469e8a59e04';
 
 export type DossierUsername = 'professor' | 'root';
 
@@ -27,13 +24,23 @@ export const DOSSIER_USERS: Record<DossierUsername, DossierUserMeta> = {
 
 export type DossierCredentialStore = Record<DossierUsername, string>;
 
-// Pre-defined salted SHA-256 digests (never plaintext) for Professor and Root.
+// Salted SHA-256 digests (never plaintext) for Professor and Root.
+// Generate new ones with: node scripts/gerar-palavras-passe.mjs
+// This repository is public: never write the passwords themselves here or in the tests.
 export const DEFAULT_DOSSIER_HASHES: DossierCredentialStore = {
-  professor: 'e40063401e5e5ccd86e8ea5fad382f3940c77cbf84f680bac66e264f51e79234',
-  root: '43782887b4bf8da4572f4150172657cdd7442f1be0bc8fe40e6a32d22db52494',
+  professor:
+    'v2$13ee22f5c242c286fc55544350388a3c$4a2eece17d1c4182bc52a452ef27702cc485d6f025df61db2df3a8d1cb045366',
+  root:
+    'v2$2263ff924fe7a8cf8692c2be7fbec197$226a8322aaa454abc4082377eb61167f6079a9d442065d7b2d54ad2e350b20be',
 };
 
-export const DOSSIER_AUTH_STORAGE_KEY = 'explorador_sql_dossier_credentials_v1';
+// The key depends on the published hashes, so publishing new passwords also discards the
+// credentials saved earlier in each browser, which could still hold the previous ones.
+export const DOSSIER_AUTH_STORAGE_KEY = [
+  'explorador_sql_dossier_credentials_v2',
+  DEFAULT_DOSSIER_HASHES.professor.slice(-8),
+  DEFAULT_DOSSIER_HASHES.root.slice(-8),
+].join('_');
 export const MIN_PASSWORD_LENGTH = 8;
 export const MAX_FAILED_ATTEMPTS = 5;
 export const LOCKOUT_DURATION_MS = 30_000;
@@ -151,10 +158,6 @@ export function isValidStoredHash(value: unknown): value is string {
   return LEGACY_HASH_RE.test(trimmed) || SALTED_V2_HASH_RE.test(trimmed);
 }
 
-export async function hashTeacherPassword(password: string): Promise<string> {
-  return sha256Hex(`${TEACHER_SALT}${password}`);
-}
-
 export function constantTimeEqual(a: string, b: string): boolean {
   if (a.length !== b.length) return false;
   let diff = 0;
@@ -162,24 +165,6 @@ export function constantTimeEqual(a: string, b: string): boolean {
     diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
   }
   return diff === 0;
-}
-
-export function getExpectedTeacherHash(overrideHash?: string): string {
-  const trimmed = overrideHash?.trim().toLowerCase();
-  if (trimmed && LEGACY_HASH_RE.test(trimmed)) {
-    return trimmed;
-  }
-  return DEFAULT_TEACHER_HASH;
-}
-
-export async function verifyTeacherPassword(
-  inputPassword: string,
-  overrideHash?: string
-): Promise<boolean> {
-  if (!inputPassword) return false;
-  const candidateHash = await hashTeacherPassword(inputPassword);
-  const targetHash = getExpectedTeacherHash(overrideHash);
-  return constantTimeEqual(candidateHash, targetHash);
 }
 
 export function normalizeDossierUsername(rawUsername: string): DossierUsername | null {

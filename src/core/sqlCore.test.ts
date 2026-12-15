@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import initSqlJs, { type Database } from 'sql.js';
 import { DDL_SCRIPT, DML_SCRIPT, KERNEL_DDL_SCRIPT } from './databaseSchema';
 import { CHALLENGES } from './challenges';
@@ -20,16 +22,28 @@ import { validateChallengeResult, type QueryResultSet } from './validator';
 import { tokenizeSql } from './sqlHighlighter';
 import {
   changeDossierPassword,
+  createSaltedUserHash,
   DEFAULT_DOSSIER_HASHES,
+  DOSSIER_AUTH_STORAGE_KEY,
   getRemainingLockoutSeconds,
-  hashTeacherPassword,
   isCustomPasswordActive,
+  loadDossierCredentialStore,
   MAX_FAILED_ATTEMPTS,
   normalizeDossierUsername,
   registerFailedAttempt,
   verifyDossierCredentials,
-  verifyTeacherPassword,
+  type DossierCredentialStore,
 } from './teacherAuth';
+
+// Fictitious passwords that only exist in these tests. This repository is public:
+// never put the real Dossier passwords here.
+const TEST_PASSWORDS = {
+  professor: 'exemplo-professor-1',
+  professorNew: 'exemplo-professor-2',
+  professorReset: 'exemplo-professor-3',
+  root: 'exemplo-root-1',
+  rootNew: 'exemplo-root-2',
+};
 
 async function createNodeTestDb(): Promise<Database> {
   const SQL = await initSqlJs();
@@ -308,15 +322,7 @@ test('MySQL error translator and tokenizer handle common student mistakes and # 
   assert.equal(tokens.some((t) => t.type === 'comment' && t.value.startsWith('#')), true);
 });
 
-test('Teacher password verification uses salted SHA-256 and enforces brute-force lockout', async () => {
-  assert.equal(await verifyTeacherPassword(''), false);
-  assert.equal(await verifyTeacherPassword('errada'), false);
-  assert.equal(await verifyTeacherPassword('Docente02830!'), true);
-
-  const customHash = await hashTeacherPassword('EscolaProfissional#2026');
-  assert.equal(await verifyTeacherPassword('EscolaProfissional#2026', customHash), true);
-  assert.equal(await verifyTeacherPassword('Docente02830!', customHash), false);
-
+test('Dossier sign-in enforces brute-force lockout', () => {
   let state = { failedAttempts: 0, lockoutUntilMs: null as number | null };
   for (let i = 0; i < MAX_FAILED_ATTEMPTS - 1; i++) {
     state = registerFailedAttempt(state, 1000);
@@ -333,26 +339,33 @@ test('Multi-user Dossier auth supports Professor and Root accounts, role-scoped 
   assert.equal(normalizeDossierUsername('ROOT'), 'root');
   assert.equal(normalizeDossierUsername('aluno'), null);
 
-  let store = { ...DEFAULT_DOSSIER_HASHES };
-  assert.equal(isCustomPasswordActive('professor', store), false);
-  assert.equal(isCustomPasswordActive('root', store), false);
+  assert.equal(isCustomPasswordActive('professor', DEFAULT_DOSSIER_HASHES), false);
+  assert.equal(isCustomPasswordActive('root', DEFAULT_DOSSIER_HASHES), false);
 
-  const profAuth = await verifyDossierCredentials('Professor', 'Docente02830!', store);
+  let store: DossierCredentialStore = {
+    professor: await createSaltedUserHash('professor', TEST_PASSWORDS.professor),
+    root: await createSaltedUserHash('root', TEST_PASSWORDS.root),
+  };
+
+  assert.equal(await verifyDossierCredentials('Professor', '', store), null);
+  assert.equal(await verifyDossierCredentials('Professor', 'errada', store), null);
+
+  const profAuth = await verifyDossierCredentials('Professor', TEST_PASSWORDS.professor, store);
   assert.equal(profAuth?.id, 'professor');
 
-  const rootAuth = await verifyDossierCredentials('root', 'Root02830!', store);
+  const rootAuth = await verifyDossierCredentials('root', TEST_PASSWORDS.root, store);
   assert.equal(rootAuth?.id, 'root');
 
-  assert.equal(await verifyDossierCredentials('Professor', 'Root02830!', store), null);
-  assert.equal(await verifyDossierCredentials('desconhecido', 'Docente02830!', store), null);
+  assert.equal(await verifyDossierCredentials('Professor', TEST_PASSWORDS.root, store), null);
+  assert.equal(await verifyDossierCredentials('desconhecido', TEST_PASSWORDS.professor, store), null);
 
   // Professor cannot modify Root's password
   const forbidden = await changeDossierPassword({
     authenticatedUser: 'professor',
     targetUser: 'root',
-    currentPassword: 'Docente02830!',
-    newPassword: 'NovaRoot2026!',
-    confirmPassword: 'NovaRoot2026!',
+    currentPassword: TEST_PASSWORDS.professor,
+    newPassword: TEST_PASSWORDS.rootNew,
+    confirmPassword: TEST_PASSWORDS.rootNew,
     store,
   });
   assert.equal(forbidden.ok, false);
@@ -361,7 +374,7 @@ test('Multi-user Dossier auth supports Professor and Root accounts, role-scoped 
   const weak = await changeDossierPassword({
     authenticatedUser: 'professor',
     targetUser: 'professor',
-    currentPassword: 'Docente02830!',
+    currentPassword: TEST_PASSWORDS.professor,
     newPassword: 'abc',
     confirmPassword: 'abc',
     store,
@@ -372,9 +385,9 @@ test('Multi-user Dossier auth supports Professor and Root accounts, role-scoped 
   const profChanged = await changeDossierPassword({
     authenticatedUser: 'professor',
     targetUser: 'professor',
-    currentPassword: 'Docente02830!',
-    newPassword: 'NovaDocente2026!',
-    confirmPassword: 'NovaDocente2026!',
+    currentPassword: TEST_PASSWORDS.professor,
+    newPassword: TEST_PASSWORDS.professorNew,
+    confirmPassword: TEST_PASSWORDS.professorNew,
     store,
   });
   assert.equal(profChanged.ok, true);
@@ -382,9 +395,9 @@ test('Multi-user Dossier auth supports Professor and Root accounts, role-scoped 
     store = profChanged.nextStore;
     assert.match(store.professor, /^v2\$[0-9a-f]{32}\$[0-9a-f]{64}$/);
     assert.equal(isCustomPasswordActive('professor', store), true);
-    assert.equal(await verifyDossierCredentials('Professor', 'Docente02830!', store), null);
+    assert.equal(await verifyDossierCredentials('Professor', TEST_PASSWORDS.professor, store), null);
     assert.equal(
-      (await verifyDossierCredentials('Professor', 'NovaDocente2026!', store))?.id,
+      (await verifyDossierCredentials('Professor', TEST_PASSWORDS.professorNew, store))?.id,
       'professor'
     );
   }
@@ -393,16 +406,16 @@ test('Multi-user Dossier auth supports Professor and Root accounts, role-scoped 
   const rootResetsProf = await changeDossierPassword({
     authenticatedUser: 'root',
     targetUser: 'professor',
-    currentPassword: 'Root02830!',
-    newPassword: 'TurmaSql2026!',
-    confirmPassword: 'TurmaSql2026!',
+    currentPassword: TEST_PASSWORDS.root,
+    newPassword: TEST_PASSWORDS.professorReset,
+    confirmPassword: TEST_PASSWORDS.professorReset,
     store,
   });
   assert.equal(rootResetsProf.ok, true);
   if (rootResetsProf.ok) {
     store = rootResetsProf.nextStore;
     assert.equal(
-      (await verifyDossierCredentials('professor', 'TurmaSql2026!', store))?.id,
+      (await verifyDossierCredentials('professor', TEST_PASSWORDS.professorReset, store))?.id,
       'professor'
     );
   }
@@ -410,17 +423,69 @@ test('Multi-user Dossier auth supports Professor and Root accounts, role-scoped 
   const rootSelfUpdate = await changeDossierPassword({
     authenticatedUser: 'root',
     targetUser: 'root',
-    currentPassword: 'Root02830!',
-    newPassword: 'AdminRoot2026!',
-    confirmPassword: 'AdminRoot2026!',
+    currentPassword: TEST_PASSWORDS.root,
+    newPassword: TEST_PASSWORDS.rootNew,
+    confirmPassword: TEST_PASSWORDS.rootNew,
     store,
   });
   assert.equal(rootSelfUpdate.ok, true);
   if (rootSelfUpdate.ok) {
     store = rootSelfUpdate.nextStore;
     assert.equal(isCustomPasswordActive('root', store), true);
-    assert.equal((await verifyDossierCredentials('Root', 'AdminRoot2026!', store))?.id, 'root');
+    assert.equal((await verifyDossierCredentials('Root', TEST_PASSWORDS.rootNew, store))?.id, 'root');
   }
+});
+
+test('Passwords once exposed in the repository no longer open the Dossier', () => {
+  const exposedHashes = {
+    professor: 'e40063401e5e5ccd86e8ea5fad382f3940c77cbf84f680bac66e264f51e79234',
+    root: '43782887b4bf8da4572f4150172657cdd7442f1be0bc8fe40e6a32d22db52494',
+  };
+  assert.match(DEFAULT_DOSSIER_HASHES.professor, /^v2\$[0-9a-f]{32}\$[0-9a-f]{64}$/);
+  assert.match(DEFAULT_DOSSIER_HASHES.root, /^v2\$[0-9a-f]{32}\$[0-9a-f]{64}$/);
+
+  // A browser where a password was changed before still has the old hashes saved.
+  const saved: Record<string, string> = {
+    explorador_sql_dossier_credentials_v1: JSON.stringify(exposedHashes),
+  };
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: { getItem: (key: string) => saved[key] ?? null },
+  });
+  try {
+    assert.deepEqual(loadDossierCredentialStore(), DEFAULT_DOSSIER_HASHES);
+
+    // Changes made in the browser after this version are still honoured.
+    const changed = { ...DEFAULT_DOSSIER_HASHES, professor: `v2$${'a'.repeat(32)}$${'b'.repeat(64)}` };
+    saved[DOSSIER_AUTH_STORAGE_KEY] = JSON.stringify(changed);
+    assert.deepEqual(loadDossierCredentialStore(), changed);
+  } finally {
+    if (original) Object.defineProperty(globalThis, 'localStorage', original);
+    else Reflect.deleteProperty(globalThis, 'localStorage');
+  }
+});
+
+test('Password script prints hashes that the Dossier sign-in accepts', async () => {
+  const script = fileURLToPath(new URL('../../scripts/gerar-palavras-passe.mjs', import.meta.url));
+  const run = (lines: string[]) =>
+    spawnSync(process.execPath, [script, '--stdin'], { input: lines.join('\n'), encoding: 'utf8' });
+
+  const good = run([TEST_PASSWORDS.professor, TEST_PASSWORDS.root]);
+  assert.equal(good.status, 0, good.stderr);
+  assert.equal(good.stdout.includes(TEST_PASSWORDS.professor), false);
+  const store = Object.fromEntries(
+    [...good.stdout.matchAll(/^(professor|root): '(.+)',$/gm)].map((m) => [m[1], m[2]])
+  ) as DossierCredentialStore;
+  assert.equal(
+    (await verifyDossierCredentials('Professor', TEST_PASSWORDS.professor, store))?.id,
+    'professor'
+  );
+  assert.equal((await verifyDossierCredentials('Root', TEST_PASSWORDS.root, store))?.id, 'root');
+  assert.equal(await verifyDossierCredentials('Root', TEST_PASSWORDS.professor, store), null);
+
+  assert.equal(run(['curta1', TEST_PASSWORDS.root]).status, 1);
+  assert.equal(run([TEST_PASSWORDS.root, TEST_PASSWORDS.root]).status, 1);
 });
 
 test('Custom PDF generator outputs valid A4 PDF bytes with UFCD 02830 lesson plan content and zero invented template text', () => {
