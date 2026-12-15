@@ -191,57 +191,57 @@ export function createLessonPlanPdfDocument(plan: SecondaryLessonPlan): jsPDF {
   const afterMetaY =
     ((doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY ?? 52) + 5;
 
-  // 1. Contextualização
+  // 1. Objetivos de Aprendizagem
   let y = drawSectionHeading(
     doc,
-    '1. Contextualização e Estratégia Pedagógica',
+    '1. Objetivos de Aprendizagem (UFCD 02830)',
     marginX,
     afterMetaY,
     contentWidth
   );
-  y = drawLabelParagraph(doc, 'Enquadramento', plan.contextualizacao.perfilTurma, marginX, y, contentWidth);
-  y = drawLabelParagraph(
-    doc,
-    'Estratégia pedagógica',
-    plan.contextualizacao.estrategiaInclusao,
-    marginX,
-    y,
-    contentWidth
-  );
-
-  // 2. Sumário e Conteúdos
-  y = drawSectionHeading(
-    doc,
-    '2. Sumário e Conteúdos Disciplinares',
-    marginX,
-    y + 1,
-    contentWidth
-  );
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(9);
-  doc.setTextColor(15, 23, 42);
-  doc.text('Sumário:', marginX, y);
-  y = drawBulletList(doc, plan.sumario, marginX, y + 4.5, contentWidth);
-
-  y = ensureSpace(doc, y, 10);
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(9);
-  doc.setTextColor(15, 23, 42);
-  doc.text('Conteúdos Essenciais (MySQL):', marginX, y);
-  y = drawBulletList(doc, plan.conteudos, marginX, y + 4.5, contentWidth);
-
-  // 3. Objetivos e Alinhamento
-  y = drawSectionHeading(
-    doc,
-    '3. Objetivos de Aprendizagem e Alinhamento da Aula (90 min)',
-    marginX,
-    y + 1,
-    contentWidth
-  );
   y = drawBulletList(doc, plan.objetivosAprendizagem, marginX, y, contentWidth);
 
+  // 2. Orientações Metodológicas (Aprendizagem Gamificada)
+  y = drawSectionHeading(
+    doc,
+    '2. Orientações Metodológicas (Aprendizagem Gamificada)',
+    marginX,
+    y + 1,
+    contentWidth
+  );
+  y = drawBulletList(doc, plan.orientacoesMetodologicas, marginX, y, contentWidth);
+
+  // 3. Conteúdos Disciplinares
+  y = drawSectionHeading(
+    doc,
+    '3. Conteúdos Disciplinares',
+    marginX,
+    y + 1,
+    contentWidth
+  );
+  y = drawBulletList(doc, plan.conteudos, marginX, y, contentWidth);
+
+  // 4. Sumário
+  y = drawSectionHeading(
+    doc,
+    '4. Sumário',
+    marginX,
+    y + 1,
+    contentWidth
+  );
+  y = drawBulletList(doc, plan.sumario, marginX, y, contentWidth);
+
+  // 5. Alinhamento da Aula (90 min)
+  y = drawSectionHeading(
+    doc,
+    '5. Alinhamento da Aula (90 min)',
+    marginX,
+    y + 1,
+    contentWidth
+  );
+
   autoTable(doc, {
-    startY: y + 1,
+    startY: y,
     margin: { left: marginX, right: marginX, bottom: 18 },
     theme: 'grid',
     rowPageBreak: 'avoid',
@@ -278,10 +278,10 @@ export function createLessonPlanPdfDocument(plan: SecondaryLessonPlan): jsPDF {
   y =
     ((doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY ?? y + 40) + 6;
 
-  // 4. Avaliação
+  // 6. Avaliação
   y = drawSectionHeading(
     doc,
-    '4. Acompanhamento da Prestação dos Alunos (Avaliação)',
+    '6. Acompanhamento da Prestação dos Alunos (Avaliação)',
     marginX,
     y,
     contentWidth
@@ -296,10 +296,10 @@ export function createLessonPlanPdfDocument(plan: SecondaryLessonPlan): jsPDF {
     contentWidth
   );
 
-  // 5. Participação e Recursos
+  // 7. Participação e Recursos
   y = drawSectionHeading(
     doc,
-    '5. Participação dos Alunos e Recursos',
+    '7. Participação dos Alunos e Recursos',
     marginX,
     y + 1,
     contentWidth

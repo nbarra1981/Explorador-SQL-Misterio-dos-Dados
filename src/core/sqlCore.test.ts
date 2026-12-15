@@ -19,10 +19,15 @@ import { translateSqlError, validateReadOnlySql } from './sqlGuard';
 import { validateChallengeResult, type QueryResultSet } from './validator';
 import { tokenizeSql } from './sqlHighlighter';
 import {
+  changeDossierPassword,
+  DEFAULT_DOSSIER_HASHES,
   getRemainingLockoutSeconds,
   hashTeacherPassword,
+  isCustomPasswordActive,
   MAX_FAILED_ATTEMPTS,
+  normalizeDossierUsername,
   registerFailedAttempt,
+  verifyDossierCredentials,
   verifyTeacherPassword,
 } from './teacherAuth';
 
@@ -323,6 +328,101 @@ test('Teacher password verification uses salted SHA-256 and enforces brute-force
   assert.equal(getRemainingLockoutSeconds(state.lockoutUntilMs, 32000), 0);
 });
 
+test('Multi-user Dossier auth supports Professor and Root accounts, role-scoped password changes, and salted v2 hashes', async () => {
+  assert.equal(normalizeDossierUsername(' Professor '), 'professor');
+  assert.equal(normalizeDossierUsername('ROOT'), 'root');
+  assert.equal(normalizeDossierUsername('aluno'), null);
+
+  let store = { ...DEFAULT_DOSSIER_HASHES };
+  assert.equal(isCustomPasswordActive('professor', store), false);
+  assert.equal(isCustomPasswordActive('root', store), false);
+
+  const profAuth = await verifyDossierCredentials('Professor', 'Docente02830!', store);
+  assert.equal(profAuth?.id, 'professor');
+
+  const rootAuth = await verifyDossierCredentials('root', 'Root02830!', store);
+  assert.equal(rootAuth?.id, 'root');
+
+  assert.equal(await verifyDossierCredentials('Professor', 'Root02830!', store), null);
+  assert.equal(await verifyDossierCredentials('desconhecido', 'Docente02830!', store), null);
+
+  // Professor cannot modify Root's password
+  const forbidden = await changeDossierPassword({
+    authenticatedUser: 'professor',
+    targetUser: 'root',
+    currentPassword: 'Docente02830!',
+    newPassword: 'NovaRoot2026!',
+    confirmPassword: 'NovaRoot2026!',
+    store,
+  });
+  assert.equal(forbidden.ok, false);
+
+  // Weak password rejected
+  const weak = await changeDossierPassword({
+    authenticatedUser: 'professor',
+    targetUser: 'professor',
+    currentPassword: 'Docente02830!',
+    newPassword: 'abc',
+    confirmPassword: 'abc',
+    store,
+  });
+  assert.equal(weak.ok, false);
+
+  // Professor changes own password
+  const profChanged = await changeDossierPassword({
+    authenticatedUser: 'professor',
+    targetUser: 'professor',
+    currentPassword: 'Docente02830!',
+    newPassword: 'NovaDocente2026!',
+    confirmPassword: 'NovaDocente2026!',
+    store,
+  });
+  assert.equal(profChanged.ok, true);
+  if (profChanged.ok) {
+    store = profChanged.nextStore;
+    assert.match(store.professor, /^v2\$[0-9a-f]{32}\$[0-9a-f]{64}$/);
+    assert.equal(isCustomPasswordActive('professor', store), true);
+    assert.equal(await verifyDossierCredentials('Professor', 'Docente02830!', store), null);
+    assert.equal(
+      (await verifyDossierCredentials('Professor', 'NovaDocente2026!', store))?.id,
+      'professor'
+    );
+  }
+
+  // Root can reset Professor's password and update Root's password
+  const rootResetsProf = await changeDossierPassword({
+    authenticatedUser: 'root',
+    targetUser: 'professor',
+    currentPassword: 'Root02830!',
+    newPassword: 'TurmaSql2026!',
+    confirmPassword: 'TurmaSql2026!',
+    store,
+  });
+  assert.equal(rootResetsProf.ok, true);
+  if (rootResetsProf.ok) {
+    store = rootResetsProf.nextStore;
+    assert.equal(
+      (await verifyDossierCredentials('professor', 'TurmaSql2026!', store))?.id,
+      'professor'
+    );
+  }
+
+  const rootSelfUpdate = await changeDossierPassword({
+    authenticatedUser: 'root',
+    targetUser: 'root',
+    currentPassword: 'Root02830!',
+    newPassword: 'AdminRoot2026!',
+    confirmPassword: 'AdminRoot2026!',
+    store,
+  });
+  assert.equal(rootSelfUpdate.ok, true);
+  if (rootSelfUpdate.ok) {
+    store = rootSelfUpdate.nextStore;
+    assert.equal(isCustomPasswordActive('root', store), true);
+    assert.equal((await verifyDossierCredentials('Root', 'AdminRoot2026!', store))?.id, 'root');
+  }
+});
+
 test('Custom PDF generator outputs valid A4 PDF bytes with UFCD 02830 lesson plan content and zero invented template text', () => {
   assert.equal(sanitizePdfText('UFCD 02830 – Plano — «Teste»'), 'UFCD 02830 - Plano - "Teste"');
 
@@ -330,6 +430,15 @@ test('Custom PDF generator outputs valid A4 PDF bytes with UFCD 02830 lesson pla
   assert.doesNotMatch(
     serializedPlan,
     /aula anterior|próxima aula|trabalho seguinte|assiduidade|necessidades educativas|\bNEE\b|heterogéneo|telemóvel|Padlet|App Inventor|Azambuja/i
+  );
+  assert.equal(SECONDARY_LESSON_PLAN.objetivosAprendizagem.length >= 4, true);
+  assert.equal(SECONDARY_LESSON_PLAN.orientacoesMetodologicas.length >= 4, true);
+  assert.equal(SECONDARY_LESSON_PLAN.conteudos.length >= 3, true);
+  assert.equal(SECONDARY_LESSON_PLAN.sumario.length >= 3, true);
+  assert.equal('contextualizacao' in SECONDARY_LESSON_PLAN, false);
+  assert.equal(
+    SECONDARY_LESSON_PLAN.orientacoesMetodologicas.some((item) => /gamificada/i.test(item)),
+    true
   );
 
   const doc = createLessonPlanPdfDocument(SECONDARY_LESSON_PLAN);

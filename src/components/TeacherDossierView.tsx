@@ -1,11 +1,14 @@
 import React, { useEffect, useState } from 'react';
 import {
   AlertTriangle,
+  CheckCircle2,
   Eye,
   EyeOff,
   FileDown,
+  KeyRound,
   Lock,
   Printer,
+  ShieldCheck,
   Unlock,
 } from 'lucide-react';
 import { CHALLENGES } from '../core/challenges';
@@ -17,18 +20,33 @@ import {
 import { downloadLessonPlanPdf } from '../core/lessonPlanPdf';
 import { SECONDARY_LESSON_PLAN } from '../core/pedagogicalContent';
 import {
+  changeDossierPassword,
+  DOSSIER_USERS,
   getRemainingLockoutSeconds,
+  isCustomPasswordActive,
+  loadDossierCredentialStore,
   MAX_FAILED_ATTEMPTS,
   registerFailedAttempt,
-  verifyTeacherPassword,
+  saveDossierCredentialStore,
+  verifyDossierCredentials,
   type AuthAttemptState,
+  type DossierCredentialStore,
+  type DossierUserMeta,
+  type DossierUsername,
 } from '../core/teacherAuth';
 
-type DossierTab = 'plano' | 'solucoes' | 'fichas';
+type DossierTab = 'plano' | 'solucoes' | 'fichas' | 'seguranca';
 
 export const TeacherDossierView: React.FC = () => {
   const [tab, setTab] = useState<DossierTab>('plano');
-  const [dossierUnlocked, setDossierUnlocked] = useState(false);
+  const [credentialStore, setCredentialStore] = useState<DossierCredentialStore>(() =>
+    loadDossierCredentialStore({
+      professor: import.meta.env.VITE_PROFESSOR_PASSWORD_HASH as string | undefined,
+      root: import.meta.env.VITE_ROOT_PASSWORD_HASH as string | undefined,
+    })
+  );
+  const [authenticatedUser, setAuthenticatedUser] = useState<DossierUserMeta | null>(null);
+  const [usernameInput, setUsernameInput] = useState('');
   const [passwordInput, setPasswordInput] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
@@ -46,6 +64,16 @@ export const TeacherDossierView: React.FC = () => {
     DEFAULT_CHALLENGE_SHEET_OPTIONS
   );
   const [sheetNotice, setSheetNotice] = useState<string | null>(null);
+  const [targetUser, setTargetUser] = useState<DossierUsername>('professor');
+  const [currentPasswordInput, setCurrentPasswordInput] = useState('');
+  const [newPasswordInput, setNewPasswordInput] = useState('');
+  const [confirmPasswordInput, setConfirmPasswordInput] = useState('');
+  const [showCurrentPassword, setShowCurrentPassword] = useState(false);
+  const [showNewPassword, setShowNewPassword] = useState(false);
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
+  const [isUpdatingPassword, setIsUpdatingPassword] = useState(false);
+  const [passwordChangeError, setPasswordChangeError] = useState<string | null>(null);
+  const [passwordChangeSuccess, setPasswordChangeSuccess] = useState<string | null>(null);
 
   const handlePrintLessonPlan = () => {
     setPrintNotice(null);
@@ -136,18 +164,19 @@ export const TeacherDossierView: React.FC = () => {
       return;
     }
 
-    const trimmed = passwordInput;
-    if (!trimmed) {
-      setAuthError('Introduz a palavra-passe docente para aceder ao Dossier Docente.');
+    const trimmedUsername = usernameInput.trim();
+    if (!trimmedUsername || !passwordInput) {
+      setAuthError('Introduz o utilizador e a palavra-passe para aceder ao Dossier Pedagógico.');
       return;
     }
 
     setIsVerifying(true);
     try {
-      const overrideHash = import.meta.env.VITE_TEACHER_PASSWORD_HASH as string | undefined;
-      const valid = await verifyTeacherPassword(trimmed, overrideHash);
-      if (valid) {
-        setDossierUnlocked(true);
+      const user = await verifyDossierCredentials(trimmedUsername, passwordInput, credentialStore);
+      if (user) {
+        setAuthenticatedUser(user);
+        setTargetUser(user.id);
+        setUsernameInput('');
         setPasswordInput('');
         setAuthError(null);
         setAttemptState({ failedAttempts: 0, lockoutUntilMs: null });
@@ -157,12 +186,12 @@ export const TeacherDossierView: React.FC = () => {
         const nextLockout = getRemainingLockoutSeconds(nextState.lockoutUntilMs);
         if (nextLockout > 0) {
           setAuthError(
-            `Palavra-passe incorreta. Acesso temporariamente bloqueado por ${nextLockout}s.`
+            `Utilizador ou palavra-passe incorretos. Acesso temporariamente bloqueado por ${nextLockout}s.`
           );
         } else {
           const left = MAX_FAILED_ATTEMPTS - nextState.failedAttempts;
           setAuthError(
-            `Palavra-passe incorreta. Restam ${left} tentativa${left === 1 ? '' : 's'} antes do bloqueio temporário.`
+            `Utilizador ou palavra-passe incorretos. Restam ${left} tentativa${left === 1 ? '' : 's'} antes do bloqueio temporário.`
           );
         }
       }
@@ -172,16 +201,68 @@ export const TeacherDossierView: React.FC = () => {
   };
 
   const handleLockDossier = () => {
-    setDossierUnlocked(false);
+    setAuthenticatedUser(null);
+    setTab('plano');
+    setUsernameInput('');
     setPasswordInput('');
     setShowPassword(false);
     setAuthError(null);
+    setCurrentPasswordInput('');
+    setNewPasswordInput('');
+    setConfirmPasswordInput('');
+    setShowCurrentPassword(false);
+    setShowNewPassword(false);
+    setShowConfirmPassword(false);
+    setPasswordChangeError(null);
+    setPasswordChangeSuccess(null);
+  };
+
+  const handlePasswordChangeSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!authenticatedUser) return;
+    setPasswordChangeError(null);
+    setPasswordChangeSuccess(null);
+
+    const effectiveTarget: DossierUsername =
+      authenticatedUser.id === 'root' ? targetUser : authenticatedUser.id;
+
+    setIsUpdatingPassword(true);
+    try {
+      const result = await changeDossierPassword({
+        authenticatedUser: authenticatedUser.id,
+        targetUser: effectiveTarget,
+        currentPassword: currentPasswordInput,
+        newPassword: newPasswordInput,
+        confirmPassword: confirmPasswordInput,
+        store: credentialStore,
+      });
+
+      if (!result.ok) {
+        setPasswordChangeError(result.error);
+        return;
+      }
+
+      saveDossierCredentialStore(result.nextStore);
+      setCredentialStore(result.nextStore);
+      setCurrentPasswordInput('');
+      setNewPasswordInput('');
+      setConfirmPasswordInput('');
+      setShowCurrentPassword(false);
+      setShowNewPassword(false);
+      setShowConfirmPassword(false);
+      setPasswordChangeSuccess(
+        `Palavra-passe da conta ${result.updatedUser.displayName} alterada com sucesso e guardada localmente.`
+      );
+    } finally {
+      setIsUpdatingPassword(false);
+    }
   };
 
   const tabs: { id: DossierTab; label: string }[] = [
     { id: 'plano', label: 'Plano de Aula (90 min)' },
     { id: 'solucoes', label: 'Guia de Resolução' },
     { id: 'fichas', label: 'Fichas' },
+    { id: 'seguranca', label: 'Alterar Palavra-passe' },
   ];
 
   return (
@@ -194,12 +275,12 @@ export const TeacherDossierView: React.FC = () => {
           Dossier Pedagógico e Avaliação
         </h1>
         <p className="mt-1 max-w-[75ch] text-sm text-slate-600 dark:text-slate-300">
-          Documentação de apoio ao docente: planificação para bloco de 90 minutos, soluções modelo
-          comentadas e exportação de fichas de investigação em PDF.
+          Enquadramento curricular da UFCD 02830: Objetivos de Aprendizagem, orientações
+          metodológicas para aprendizagem gamificada, planificação da aula, soluções e fichas em PDF.
         </p>
       </div>
 
-      {!dossierUnlocked ? (
+      {!authenticatedUser ? (
         <section aria-label="Autenticação docente" className="mt-8">
           <div className="mx-auto max-w-md rounded-xl border border-slate-200 bg-white p-6 sm:p-8 dark:border-slate-800 dark:bg-slate-900">
             <div className="flex items-center gap-3">
@@ -208,26 +289,45 @@ export const TeacherDossierView: React.FC = () => {
               </div>
               <div>
                 <h2 className="font-display text-lg font-bold text-slate-900 dark:text-slate-100">
-                  Acesso Reservado a Docentes
+                  Acesso Reservado
                 </h2>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Proteção local por palavra-passe (SHA-256)
+                  Validação por utilizador e palavra-passe (SHA-256)
                 </p>
               </div>
             </div>
 
             <p className="mt-4 text-sm leading-relaxed text-slate-600 dark:text-slate-300">
-              O Dossier Docente contém o Plano de Aula (90 min), o Guia de Resolução e as Fichas
-              dos desafios em PDF. Introduz a palavra-passe docente para desbloquear nesta sessão.
+              O Dossier Pedagógico contém o Plano de Aula (90 min), o Guia de Resolução, as Fichas
+              dos desafios em PDF e a gestão da palavra-passe. Autentica-te para desbloquear nesta sessão.
             </p>
 
             <form onSubmit={handleUnlockSubmit} className="mt-5 space-y-4" noValidate>
               <div>
                 <label
+                  htmlFor="dossier-username-input"
+                  className="block text-xs font-semibold text-slate-700 dark:text-slate-200"
+                >
+                  Utilizador
+                </label>
+                <input
+                  id="dossier-username-input"
+                  type="text"
+                  value={usernameInput}
+                  onChange={(e) => setUsernameInput(e.target.value)}
+                  disabled={lockoutSeconds > 0 || isVerifying}
+                  autoComplete="username"
+                  placeholder="Introduz o utilizador"
+                  className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-sky-700 focus:outline-none focus:ring-2 focus:ring-sky-700/20 disabled:bg-slate-100 disabled:text-slate-500 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:border-sky-500 dark:disabled:bg-slate-800 dark:disabled:text-slate-500"
+                />
+              </div>
+
+              <div>
+                <label
                   htmlFor="teacher-password-input"
                   className="block text-xs font-semibold text-slate-700 dark:text-slate-200"
                 >
-                  Palavra-passe Docente
+                  Palavra-passe
                 </label>
                 <div className="relative mt-1.5">
                   <input
@@ -280,7 +380,7 @@ export const TeacherDossierView: React.FC = () => {
                     ? `Bloqueado (${lockoutSeconds}s)`
                     : isVerifying
                       ? 'A verificar...'
-                      : 'Desbloquear Dossier Docente'}
+                      : 'Desbloquear Dossier Pedagógico'}
                 </span>
               </button>
             </form>
@@ -290,7 +390,7 @@ export const TeacherDossierView: React.FC = () => {
         <>
           <div className="no-print mt-6 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50/70 px-5 py-3 dark:border-emerald-800/70 dark:bg-emerald-950/40">
             <span className="text-xs font-semibold text-emerald-900 dark:text-emerald-200">
-              Sessão Docente Ativa · O Dossier volta a ficar bloqueado ao sair do separador ou recarregar a página.
+              Sessão ativa: {authenticatedUser.displayName} ({authenticatedUser.roleLabel}) · O Dossier volta a ficar bloqueado ao sair do separador ou recarregar a página.
             </span>
             <button
               type="button"
@@ -305,7 +405,7 @@ export const TeacherDossierView: React.FC = () => {
           {/* Functional Segmented Tab Bar */}
           <div
             role="tablist"
-            aria-label="Secções do Dossier Docente"
+            aria-label="Secções do Dossier Pedagógico"
             className="no-print mt-4 flex flex-wrap items-center gap-1 rounded-lg bg-slate-200/70 p-1 w-fit dark:bg-slate-800/80"
           >
             {tabs.map((t) => {
@@ -397,69 +497,74 @@ export const TeacherDossierView: React.FC = () => {
             </div>
           </div>
 
-          {/* 1. Contextualização & 2. Conteúdos / Objetivos / Sumário */}
+          {/* 1. Objetivos de Aprendizagem & 2. Orientações Metodológicas (Aprendizagem Gamificada) */}
           <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
             <article className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
-              <h3 className="font-display text-sm font-bold text-slate-900 dark:text-slate-100">
-                1. Contextualização e Estratégia Pedagógica
+              <p className="text-[11px] font-semibold tracking-wide text-sky-800 uppercase dark:text-sky-300">
+                Competências Visadas · UFCD 02830
+              </p>
+              <h3 className="font-display mt-0.5 text-sm font-bold text-slate-900 dark:text-slate-100">
+                1. Objetivos de Aprendizagem
               </h3>
-              <div className="mt-3 space-y-3 text-sm leading-relaxed text-slate-600 dark:text-slate-300">
-                <p>
-                  <strong className="font-semibold text-slate-900 dark:text-slate-100">
-                    Enquadramento:
-                  </strong>{' '}
-                  {SECONDARY_LESSON_PLAN.contextualizacao.perfilTurma}
-                </p>
-                <p className="border-t border-slate-100 pt-3 dark:border-slate-800">
-                  <strong className="font-semibold text-slate-900 dark:text-slate-100">
-                    Estratégia pedagógica:
-                  </strong>{' '}
-                  {SECONDARY_LESSON_PLAN.contextualizacao.estrategiaInclusao}
-                </p>
-              </div>
-            </article>
-
-            <article className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
-              <h3 className="font-display text-sm font-bold text-slate-900 dark:text-slate-100">
-                2. Sumário e Conteúdos Disciplinares
-              </h3>
-              <div className="mt-3 space-y-3 text-sm text-slate-600 dark:text-slate-300">
-                <div>
-                  <p className="text-xs font-semibold text-slate-800 dark:text-slate-200">Sumário</p>
-                  <ul className="mt-1.5 list-disc space-y-1 pl-5">
-                    {SECONDARY_LESSON_PLAN.sumario.map((item, idx) => (
-                      <li key={idx}>{item}</li>
-                    ))}
-                  </ul>
-                </div>
-                <div className="border-t border-slate-100 pt-3 dark:border-slate-800">
-                  <p className="text-xs font-semibold text-slate-800 dark:text-slate-200">
-                    Conteúdos Essenciais (MySQL)
-                  </p>
-                  <ul className="mt-1.5 list-disc space-y-1 pl-5">
-                    {SECONDARY_LESSON_PLAN.conteudos.map((item, idx) => (
-                      <li key={idx}>{item}</li>
-                    ))}
-                  </ul>
-                </div>
-              </div>
-            </article>
-          </div>
-
-          {/* 3. Objetivos + Alinhamento 90 min */}
-          <div className="rounded-xl border border-slate-200 bg-white overflow-hidden dark:border-slate-800 dark:bg-slate-900">
-            <div className="border-b border-slate-200 bg-slate-50 px-5 py-3.5 dark:border-slate-800 dark:bg-slate-800/70">
-              <h3 className="font-display text-sm font-bold text-slate-900 dark:text-slate-100">
-                3. Objetivos de Aprendizagem e Alinhamento da Aula (90 min)
-              </h3>
-            </div>
-
-            <div className="border-b border-slate-200 px-5 py-4 dark:border-slate-800">
-              <ul className="grid grid-cols-1 gap-x-6 gap-y-1.5 list-disc pl-5 text-sm text-slate-600 md:grid-cols-2 dark:text-slate-300">
+              <ul className="mt-3 list-disc space-y-2 pl-5 text-sm leading-relaxed text-slate-600 dark:text-slate-300">
                 {SECONDARY_LESSON_PLAN.objetivosAprendizagem.map((obj, idx) => (
                   <li key={idx}>{obj}</li>
                 ))}
               </ul>
+            </article>
+
+            <article className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
+              <p className="text-[11px] font-semibold tracking-wide text-sky-800 uppercase dark:text-sky-300">
+                Abordagem Didática · Aprendizagem Gamificada
+              </p>
+              <h3 className="font-display mt-0.5 text-sm font-bold text-slate-900 dark:text-slate-100">
+                2. Orientações Metodológicas
+              </h3>
+              <ul className="mt-3 list-disc space-y-2 pl-5 text-sm leading-relaxed text-slate-600 dark:text-slate-300">
+                {SECONDARY_LESSON_PLAN.orientacoesMetodologicas.map((item, idx) => (
+                  <li key={idx}>{item}</li>
+                ))}
+              </ul>
+            </article>
+          </div>
+
+          {/* 3. Conteúdos Disciplinares & 4. Sumário */}
+          <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+            <article className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
+              <p className="text-[11px] font-semibold tracking-wide text-sky-800 uppercase dark:text-sky-300">
+                Matéria Essencial · MySQL 8.0
+              </p>
+              <h3 className="font-display mt-0.5 text-sm font-bold text-slate-900 dark:text-slate-100">
+                3. Conteúdos Disciplinares
+              </h3>
+              <ul className="mt-3 list-disc space-y-2 pl-5 text-sm leading-relaxed text-slate-600 dark:text-slate-300">
+                {SECONDARY_LESSON_PLAN.conteudos.map((item, idx) => (
+                  <li key={idx}>{item}</li>
+                ))}
+              </ul>
+            </article>
+
+            <article className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
+              <p className="text-[11px] font-semibold tracking-wide text-sky-800 uppercase dark:text-sky-300">
+                Registo de Aula · 90 min
+              </p>
+              <h3 className="font-display mt-0.5 text-sm font-bold text-slate-900 dark:text-slate-100">
+                4. Sumário
+              </h3>
+              <ul className="mt-3 list-disc space-y-2 pl-5 text-sm leading-relaxed text-slate-600 dark:text-slate-300">
+                {SECONDARY_LESSON_PLAN.sumario.map((item, idx) => (
+                  <li key={idx}>{item}</li>
+                ))}
+              </ul>
+            </article>
+          </div>
+
+          {/* 5. Alinhamento 90 min */}
+          <div className="rounded-xl border border-slate-200 bg-white overflow-hidden dark:border-slate-800 dark:bg-slate-900">
+            <div className="border-b border-slate-200 bg-slate-50 px-5 py-3.5 dark:border-slate-800 dark:bg-slate-800/70">
+              <h3 className="font-display text-sm font-bold text-slate-900 dark:text-slate-100">
+                5. Alinhamento da Aula (90 min)
+              </h3>
             </div>
 
             <div className="overflow-x-auto">
@@ -496,11 +601,11 @@ export const TeacherDossierView: React.FC = () => {
             </div>
           </div>
 
-          {/* 4. Avaliação, Participação e Recursos */}
+          {/* 6. Avaliação & 7. Participação e Recursos */}
           <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
             <article className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
               <h3 className="font-display text-sm font-bold text-slate-900 dark:text-slate-100">
-                4. Acompanhamento da Prestação dos Alunos (Avaliação)
+                6. Acompanhamento da Prestação dos Alunos (Avaliação)
               </h3>
               <div className="mt-3 space-y-3 text-sm leading-relaxed text-slate-600 dark:text-slate-300">
                 <p>
@@ -520,7 +625,7 @@ export const TeacherDossierView: React.FC = () => {
 
             <article className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
               <h3 className="font-display text-sm font-bold text-slate-900 dark:text-slate-100">
-                5. Participação dos Alunos e Recursos
+                7. Participação dos Alunos e Recursos
               </h3>
               <ul className="mt-3 list-disc space-y-1.5 pl-5 text-sm text-slate-600 dark:text-slate-300">
                 {SECONDARY_LESSON_PLAN.participacaoAlunos.map((item, idx) => (
@@ -586,7 +691,7 @@ export const TeacherDossierView: React.FC = () => {
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 bg-slate-50 px-5 py-3.5 dark:border-slate-800 dark:bg-slate-800/70">
               <div>
                 <p className="text-[11px] font-semibold tracking-wide text-sky-800 uppercase dark:text-sky-300">
-                  Exportação para Documento PDF · Trabalho Autónomo ou Avaliação
+                  Exportação para Documento PDF · Aprendizagem Gamificada
                 </p>
                 <h2 className="font-display text-base font-bold text-slate-900 dark:text-slate-100">
                   Fichas dos Níveis de Investigação (Explorador SQL)
@@ -758,6 +863,259 @@ export const TeacherDossierView: React.FC = () => {
                 </article>
               );
             })}
+          </div>
+        </section>
+      )}
+      {/* Tab 4: Alterar Palavra-passe */}
+      {tab === 'seguranca' && (
+        <section aria-label="Alterar palavra-passe de acesso" className="mt-6">
+          <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+            <div className="lg:col-span-7 rounded-xl border border-slate-200 bg-white overflow-hidden dark:border-slate-800 dark:bg-slate-900">
+              <div className="border-b border-slate-200 bg-slate-50 px-5 py-3.5 dark:border-slate-800 dark:bg-slate-800/70">
+                <p className="text-[11px] font-semibold tracking-wide text-sky-800 uppercase dark:text-sky-300">
+                  Gestão de Acesso · Contas Locais
+                </p>
+                <h2 className="font-display text-base font-bold text-slate-900 dark:text-slate-100">
+                  Alterar Palavra-passe de Acesso
+                </h2>
+              </div>
+
+              <form onSubmit={handlePasswordChangeSubmit} className="space-y-4 p-5" noValidate>
+                {authenticatedUser.id === 'root' ? (
+                  <div>
+                    <label
+                      htmlFor="target-user-select"
+                      className="block text-xs font-semibold text-slate-700 dark:text-slate-200"
+                    >
+                      Conta a atualizar
+                    </label>
+                    <select
+                      id="target-user-select"
+                      value={targetUser}
+                      onChange={(e) => {
+                        setTargetUser(e.target.value as DossierUsername);
+                        setPasswordChangeError(null);
+                        setPasswordChangeSuccess(null);
+                      }}
+                      className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-sky-700 focus:outline-none focus:ring-2 focus:ring-sky-700/20 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:focus:border-sky-500"
+                    >
+                      <option value="root">Root (Administrador do Dossier)</option>
+                      <option value="professor">Professor (Perfil Docente)</option>
+                    </select>
+                  </div>
+                ) : (
+                  <div className="rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-700 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-300">
+                    <span className="font-semibold text-slate-900 dark:text-slate-100">
+                      Conta a atualizar:
+                    </span>{' '}
+                    {authenticatedUser.displayName} ({authenticatedUser.roleLabel})
+                  </div>
+                )}
+
+                <div>
+                  <label
+                    htmlFor="current-password-input"
+                    className="block text-xs font-semibold text-slate-700 dark:text-slate-200"
+                  >
+                    {authenticatedUser.id === 'root' && targetUser !== 'root'
+                      ? 'Palavra-passe atual (conta Root)'
+                      : 'Palavra-passe atual'}
+                  </label>
+                  <div className="relative mt-1.5">
+                    <input
+                      id="current-password-input"
+                      type={showCurrentPassword ? 'text' : 'password'}
+                      value={currentPasswordInput}
+                      onChange={(e) => setCurrentPasswordInput(e.target.value)}
+                      disabled={isUpdatingPassword}
+                      autoComplete="current-password"
+                      placeholder="Introduz a palavra-passe atual"
+                      className="w-full rounded-lg border border-slate-300 bg-white py-2 pl-3 pr-10 text-sm text-slate-900 placeholder:text-slate-400 focus:border-sky-700 focus:outline-none focus:ring-2 focus:ring-sky-700/20 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:border-sky-500"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowCurrentPassword((v) => !v)}
+                      aria-label={
+                        showCurrentPassword
+                          ? 'Ocultar palavra-passe atual'
+                          : 'Mostrar palavra-passe atual'
+                      }
+                      className="absolute inset-y-0 right-0 flex items-center px-3 text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200 cursor-pointer"
+                    >
+                      {showCurrentPassword ? (
+                        <EyeOff className="h-4 w-4" aria-hidden="true" />
+                      ) : (
+                        <Eye className="h-4 w-4" aria-hidden="true" />
+                      )}
+                    </button>
+                  </div>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="new-password-input"
+                    className="block text-xs font-semibold text-slate-700 dark:text-slate-200"
+                  >
+                    Nova palavra-passe
+                  </label>
+                  <div className="relative mt-1.5">
+                    <input
+                      id="new-password-input"
+                      type={showNewPassword ? 'text' : 'password'}
+                      value={newPasswordInput}
+                      onChange={(e) => setNewPasswordInput(e.target.value)}
+                      disabled={isUpdatingPassword}
+                      autoComplete="new-password"
+                      placeholder="Mínimo 8 caracteres (letras e números)"
+                      className="w-full rounded-lg border border-slate-300 bg-white py-2 pl-3 pr-10 text-sm text-slate-900 placeholder:text-slate-400 focus:border-sky-700 focus:outline-none focus:ring-2 focus:ring-sky-700/20 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:border-sky-500"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowNewPassword((v) => !v)}
+                      aria-label={
+                        showNewPassword
+                          ? 'Ocultar nova palavra-passe'
+                          : 'Mostrar nova palavra-passe'
+                      }
+                      className="absolute inset-y-0 right-0 flex items-center px-3 text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200 cursor-pointer"
+                    >
+                      {showNewPassword ? (
+                        <EyeOff className="h-4 w-4" aria-hidden="true" />
+                      ) : (
+                        <Eye className="h-4 w-4" aria-hidden="true" />
+                      )}
+                    </button>
+                  </div>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="confirm-password-input"
+                    className="block text-xs font-semibold text-slate-700 dark:text-slate-200"
+                  >
+                    Confirmar nova palavra-passe
+                  </label>
+                  <div className="relative mt-1.5">
+                    <input
+                      id="confirm-password-input"
+                      type={showConfirmPassword ? 'text' : 'password'}
+                      value={confirmPasswordInput}
+                      onChange={(e) => setConfirmPasswordInput(e.target.value)}
+                      disabled={isUpdatingPassword}
+                      autoComplete="new-password"
+                      placeholder="Repete a nova palavra-passe"
+                      className="w-full rounded-lg border border-slate-300 bg-white py-2 pl-3 pr-10 text-sm text-slate-900 placeholder:text-slate-400 focus:border-sky-700 focus:outline-none focus:ring-2 focus:ring-sky-700/20 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:border-sky-500"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowConfirmPassword((v) => !v)}
+                      aria-label={
+                        showConfirmPassword
+                          ? 'Ocultar confirmação da palavra-passe'
+                          : 'Mostrar confirmação da palavra-passe'
+                      }
+                      className="absolute inset-y-0 right-0 flex items-center px-3 text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200 cursor-pointer"
+                    >
+                      {showConfirmPassword ? (
+                        <EyeOff className="h-4 w-4" aria-hidden="true" />
+                      ) : (
+                        <Eye className="h-4 w-4" aria-hidden="true" />
+                      )}
+                    </button>
+                  </div>
+                </div>
+
+                {passwordChangeError && (
+                  <div
+                    role="alert"
+                    className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-900 dark:border-red-900/70 dark:bg-red-950/60 dark:text-red-200"
+                  >
+                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-red-700 dark:text-red-400" aria-hidden="true" />
+                    <span>{passwordChangeError}</span>
+                  </div>
+                )}
+
+                {passwordChangeSuccess && (
+                  <div
+                    role="status"
+                    className="flex items-start gap-2 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-950 dark:border-emerald-800/70 dark:bg-emerald-950/50 dark:text-emerald-200"
+                  >
+                    <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700 dark:text-emerald-400" aria-hidden="true" />
+                    <span>{passwordChangeSuccess}</span>
+                  </div>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={isUpdatingPassword}
+                  className="inline-flex items-center justify-center gap-2 rounded-lg bg-sky-700 px-4 py-2.5 text-xs font-semibold text-white transition-colors hover:bg-sky-800 dark:bg-sky-600 dark:hover:bg-sky-500 disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer"
+                >
+                  <KeyRound className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  <span>
+                    {isUpdatingPassword ? 'A guardar...' : 'Guardar Nova Palavra-passe'}
+                  </span>
+                </button>
+              </form>
+            </div>
+
+            <aside className="lg:col-span-5 rounded-xl border border-slate-200 bg-white overflow-hidden dark:border-slate-800 dark:bg-slate-900">
+              <div className="border-b border-slate-200 bg-slate-50 px-5 py-3.5 dark:border-slate-800 dark:bg-slate-800/70">
+                <p className="text-[11px] font-semibold tracking-wide text-sky-800 uppercase dark:text-sky-300">
+                  Utilizadores Autorizados
+                </p>
+                <h2 className="font-display text-base font-bold text-slate-900 dark:text-slate-100">
+                  Perfis do Dossier Pedagógico
+                </h2>
+              </div>
+
+              <div className="space-y-3 p-5">
+                {(['professor', 'root'] as DossierUsername[]).map((uname) => {
+                  const meta = DOSSIER_USERS[uname];
+                  const customActive = isCustomPasswordActive(uname, credentialStore);
+                  const isCurrent = authenticatedUser.id === uname;
+                  return (
+                    <div
+                      key={uname}
+                      className="rounded-lg border border-slate-200 bg-slate-50/70 p-4 dark:border-slate-800 dark:bg-slate-950/60"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <p className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                            {meta.displayName}
+                          </p>
+                          <p className="text-xs text-slate-500 dark:text-slate-400">
+                            {meta.roleLabel}
+                          </p>
+                        </div>
+                        <span
+                          className={`rounded-md px-2 py-0.5 text-[11px] font-semibold ${
+                            customActive
+                              ? 'bg-emerald-100 text-emerald-900 dark:bg-emerald-950 dark:text-emerald-300'
+                              : 'bg-slate-200/80 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                          }`}
+                        >
+                          {customActive ? 'Personalizada' : 'Pré-definida'}
+                        </span>
+                      </div>
+                      <p className="mt-2 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+                        {uname === 'root'
+                          ? 'Pode alterar a própria palavra-passe e redefinir a palavra-passe da conta Professor.'
+                          : 'Pode consultar todo o Dossier Pedagógico e alterar a própria palavra-passe.'}
+                        {isCurrent ? ' (Sessão atual)' : ''}
+                      </p>
+                    </div>
+                  );
+                })}
+
+                <div className="flex items-start gap-2.5 rounded-lg border border-sky-200 bg-sky-50/70 p-3.5 text-xs leading-relaxed text-sky-950 dark:border-sky-900/60 dark:bg-sky-950/40 dark:text-sky-100">
+                  <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-sky-700 dark:text-sky-300" aria-hidden="true" />
+                  <span>
+                    As palavras-passe são armazenadas exclusivamente neste navegador sob forma de
+                    resumo criptográfico (SHA-256 com sal aleatório por conta), sem transmissão externa.
+                  </span>
+                </div>
+              </div>
+            </aside>
           </div>
         </section>
       )}

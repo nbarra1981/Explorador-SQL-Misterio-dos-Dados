@@ -1,16 +1,48 @@
 const TEACHER_SALT = 'explorador-sql-ufcd-02830:';
 
-// Salted SHA-256 digest for the default classroom teacher passcode.
-// Can be overridden at build time via VITE_TEACHER_PASSWORD_HASH.
+// Salted SHA-256 digest for legacy single-password fallback compatibility.
 export const DEFAULT_TEACHER_HASH =
   'bd335ea4374ed9abc460d001c5d5b239c180d3468005d64559016469e8a59e04';
 
+export type DossierUsername = 'professor' | 'root';
+
+export interface DossierUserMeta {
+  id: DossierUsername;
+  displayName: 'Professor' | 'Root';
+  roleLabel: string;
+}
+
+export const DOSSIER_USERS: Record<DossierUsername, DossierUserMeta> = {
+  professor: {
+    id: 'professor',
+    displayName: 'Professor',
+    roleLabel: 'Perfil Docente',
+  },
+  root: {
+    id: 'root',
+    displayName: 'Root',
+    roleLabel: 'Administrador do Dossier',
+  },
+};
+
+export type DossierCredentialStore = Record<DossierUsername, string>;
+
+// Pre-defined salted SHA-256 digests (never plaintext) for Professor and Root.
+export const DEFAULT_DOSSIER_HASHES: DossierCredentialStore = {
+  professor: 'e40063401e5e5ccd86e8ea5fad382f3940c77cbf84f680bac66e264f51e79234',
+  root: '43782887b4bf8da4572f4150172657cdd7442f1be0bc8fe40e6a32d22db52494',
+};
+
+export const DOSSIER_AUTH_STORAGE_KEY = 'explorador_sql_dossier_credentials_v1';
+export const MIN_PASSWORD_LENGTH = 8;
 export const MAX_FAILED_ATTEMPTS = 5;
 export const LOCKOUT_DURATION_MS = 30_000;
 
+const LEGACY_HASH_RE = /^[0-9a-f]{64}$/i;
+const SALTED_V2_HASH_RE = /^v2\$([0-9a-f]{16,64})\$([0-9a-f]{64})$/i;
+
 /**
- * Pure SHA-256 fallback for plain HTTP local LAN classrooms where
- * window.crypto.subtle may be unavailable.
+ * Pure SHA-256 fallback for environments where window.crypto.subtle is unavailable.
  */
 function pureSha256Hex(input: string): string {
   const bytes = new TextEncoder().encode(input);
@@ -90,16 +122,37 @@ function pureSha256Hex(input: string): string {
     .join('');
 }
 
-export async function hashTeacherPassword(password: string): Promise<string> {
-  const salted = `${TEACHER_SALT}${password}`;
+async function sha256Hex(raw: string): Promise<string> {
   if (typeof globalThis.crypto !== 'undefined' && globalThis.crypto.subtle) {
-    const data = new TextEncoder().encode(salted);
+    const data = new TextEncoder().encode(raw);
     const digest = await globalThis.crypto.subtle.digest('SHA-256', data);
     return Array.from(new Uint8Array(digest))
       .map((b) => b.toString(16).padStart(2, '0'))
       .join('');
   }
-  return pureSha256Hex(salted);
+  return pureSha256Hex(raw);
+}
+
+function generateRandomSaltHex(byteCount = 16): string {
+  const bytes = new Uint8Array(byteCount);
+  if (typeof globalThis.crypto !== 'undefined' && globalThis.crypto.getRandomValues) {
+    globalThis.crypto.getRandomValues(bytes);
+  } else {
+    throw new Error('Gerador criptográfico indisponível neste ambiente.');
+  }
+  return Array.from(bytes)
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+export function isValidStoredHash(value: unknown): value is string {
+  if (typeof value !== 'string') return false;
+  const trimmed = value.trim();
+  return LEGACY_HASH_RE.test(trimmed) || SALTED_V2_HASH_RE.test(trimmed);
+}
+
+export async function hashTeacherPassword(password: string): Promise<string> {
+  return sha256Hex(`${TEACHER_SALT}${password}`);
 }
 
 export function constantTimeEqual(a: string, b: string): boolean {
@@ -113,7 +166,7 @@ export function constantTimeEqual(a: string, b: string): boolean {
 
 export function getExpectedTeacherHash(overrideHash?: string): string {
   const trimmed = overrideHash?.trim().toLowerCase();
-  if (trimmed && /^[0-9a-f]{64}$/.test(trimmed)) {
+  if (trimmed && LEGACY_HASH_RE.test(trimmed)) {
     return trimmed;
   }
   return DEFAULT_TEACHER_HASH;
@@ -127,6 +180,218 @@ export async function verifyTeacherPassword(
   const candidateHash = await hashTeacherPassword(inputPassword);
   const targetHash = getExpectedTeacherHash(overrideHash);
   return constantTimeEqual(candidateHash, targetHash);
+}
+
+export function normalizeDossierUsername(rawUsername: string): DossierUsername | null {
+  const normalized = rawUsername.trim().toLowerCase();
+  if (normalized === 'professor' || normalized === 'root') {
+    return normalized;
+  }
+  return null;
+}
+
+export async function createSaltedUserHash(
+  username: DossierUsername,
+  password: string,
+  explicitSaltHex?: string
+): Promise<string> {
+  const saltHex = (explicitSaltHex ?? generateRandomSaltHex(16)).toLowerCase();
+  const digest = await sha256Hex(`${saltHex}:${username}:${password}`);
+  return `v2$${saltHex}$${digest}`;
+}
+
+export async function verifyUserHash(
+  username: DossierUsername,
+  password: string,
+  storedHash: string
+): Promise<boolean> {
+  if (!password || !isValidStoredHash(storedHash)) return false;
+  const trimmed = storedHash.trim().toLowerCase();
+  const v2Match = SALTED_V2_HASH_RE.exec(trimmed);
+  if (v2Match) {
+    const [, saltHex, expectedDigest] = v2Match;
+    const candidate = await sha256Hex(`${saltHex}:${username}:${password}`);
+    return constantTimeEqual(candidate, expectedDigest);
+  }
+  const candidate = await sha256Hex(`${TEACHER_SALT}${username}:${password}`);
+  return constantTimeEqual(candidate, trimmed);
+}
+
+export function loadDossierCredentialStore(
+  envOverrides?: Partial<Record<DossierUsername, string | undefined>>
+): DossierCredentialStore {
+  const store: DossierCredentialStore = { ...DEFAULT_DOSSIER_HASHES };
+
+  if (envOverrides?.professor && isValidStoredHash(envOverrides.professor)) {
+    store.professor = envOverrides.professor.trim().toLowerCase();
+  }
+  if (envOverrides?.root && isValidStoredHash(envOverrides.root)) {
+    store.root = envOverrides.root.trim().toLowerCase();
+  }
+
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const raw = localStorage.getItem(DOSSIER_AUTH_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<Record<DossierUsername, unknown>>;
+        if (isValidStoredHash(parsed.professor)) {
+          store.professor = parsed.professor.trim().toLowerCase();
+        }
+        if (isValidStoredHash(parsed.root)) {
+          store.root = parsed.root.trim().toLowerCase();
+        }
+      }
+    }
+  } catch {
+    // Ignore storage read errors and fall back to defaults/env overrides
+  }
+
+  return store;
+}
+
+export function saveDossierCredentialStore(store: DossierCredentialStore): void {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const sanitized: DossierCredentialStore = {
+        professor: isValidStoredHash(store.professor)
+          ? store.professor.trim().toLowerCase()
+          : DEFAULT_DOSSIER_HASHES.professor,
+        root: isValidStoredHash(store.root)
+          ? store.root.trim().toLowerCase()
+          : DEFAULT_DOSSIER_HASHES.root,
+      };
+      localStorage.setItem(DOSSIER_AUTH_STORAGE_KEY, JSON.stringify(sanitized));
+    }
+  } catch {
+    // Ignore storage write issues
+  }
+}
+
+export function isCustomPasswordActive(
+  username: DossierUsername,
+  store: DossierCredentialStore
+): boolean {
+  return store[username].toLowerCase() !== DEFAULT_DOSSIER_HASHES[username].toLowerCase();
+}
+
+export async function verifyDossierCredentials(
+  rawUsername: string,
+  inputPassword: string,
+  store: DossierCredentialStore
+): Promise<DossierUserMeta | null> {
+  if (!inputPassword) return null;
+  const username = normalizeDossierUsername(rawUsername);
+  if (!username) {
+    // Run dummy digest check so unknown usernames do not short-circuit noticeably faster
+    await verifyUserHash('professor', inputPassword, store.professor);
+    return null;
+  }
+  const ok = await verifyUserHash(username, inputPassword, store[username]);
+  return ok ? DOSSIER_USERS[username] : null;
+}
+
+export function validateNewPasswordPolicy(
+  newPassword: string,
+  confirmPassword: string,
+  currentPassword?: string,
+  isSelfChange = true
+): { ok: true } | { ok: false; reason: string } {
+  if (!newPassword || newPassword.trim().length === 0) {
+    return { ok: false, reason: 'A nova palavra-passe não pode estar vazia.' };
+  }
+  if (newPassword.length < MIN_PASSWORD_LENGTH) {
+    return {
+      ok: false,
+      reason: `A nova palavra-passe deve ter pelo menos ${MIN_PASSWORD_LENGTH} caracteres.`,
+    };
+  }
+  if (!/[A-Za-zÀ-ÿ]/.test(newPassword) || !/[0-9]/.test(newPassword)) {
+    return {
+      ok: false,
+      reason: 'A nova palavra-passe deve combinar pelo menos uma letra e um número.',
+    };
+  }
+  if (newPassword !== confirmPassword) {
+    return {
+      ok: false,
+      reason: 'A confirmação não coincide com a nova palavra-passe.',
+    };
+  }
+  if (isSelfChange && currentPassword && newPassword === currentPassword) {
+    return {
+      ok: false,
+      reason: 'A nova palavra-passe deve ser diferente da palavra-passe atual.',
+    };
+  }
+  return { ok: true };
+}
+
+export interface ChangeDossierPasswordParams {
+  authenticatedUser: DossierUsername;
+  targetUser: DossierUsername;
+  currentPassword: string;
+  newPassword: string;
+  confirmPassword: string;
+  store: DossierCredentialStore;
+}
+
+export type ChangeDossierPasswordResult =
+  | { ok: true; nextStore: DossierCredentialStore; updatedUser: DossierUserMeta }
+  | { ok: false; error: string };
+
+export async function changeDossierPassword(
+  params: ChangeDossierPasswordParams
+): Promise<ChangeDossierPasswordResult> {
+  const { authenticatedUser, targetUser, currentPassword, newPassword, confirmPassword, store } =
+    params;
+
+  if (authenticatedUser !== 'root' && targetUser !== authenticatedUser) {
+    return {
+      ok: false,
+      error: 'Apenas o utilizador Root pode alterar a palavra-passe de outra conta.',
+    };
+  }
+
+  if (!currentPassword) {
+    return {
+      ok: false,
+      error: 'Introduz a palavra-passe atual para confirmar a alteração.',
+    };
+  }
+
+  const currentValid = await verifyUserHash(
+    authenticatedUser,
+    currentPassword,
+    store[authenticatedUser]
+  );
+  if (!currentValid) {
+    return {
+      ok: false,
+      error: 'A palavra-passe atual está incorreta.',
+    };
+  }
+
+  const policy = validateNewPasswordPolicy(
+    newPassword,
+    confirmPassword,
+    currentPassword,
+    authenticatedUser === targetUser
+  );
+  if (!policy.ok) {
+    return { ok: false, error: policy.reason };
+  }
+
+  const newHash = await createSaltedUserHash(targetUser, newPassword);
+  const nextStore: DossierCredentialStore = {
+    ...store,
+    [targetUser]: newHash,
+  };
+
+  return {
+    ok: true,
+    nextStore,
+    updatedUser: DOSSIER_USERS[targetUser],
+  };
 }
 
 export interface AuthAttemptState {

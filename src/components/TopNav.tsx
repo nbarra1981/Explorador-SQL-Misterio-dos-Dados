@@ -23,7 +23,7 @@ const NAV_ITEMS: { id: AppSection; label: string }[] = [
   { id: 'workbench', label: 'Investigação' },
   { id: 'schema', label: 'Esquema E-R' },
   { id: 'cheatsheet', label: 'Guia SQL' },
-  { id: 'dossier', label: 'Dossier Docente' },
+  { id: 'dossier', label: 'Dossier Pedagógico' },
 ];
 
 export const TopNav: React.FC<TopNavProps> = ({

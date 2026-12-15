@@ -21,12 +21,9 @@ export interface SecondaryLessonPlan {
     tipologia: string;
     duracao: string;
   };
-  contextualizacao: {
-    perfilTurma: string;
-    estrategiaInclusao: string;
-  };
   conteudos: string[];
   objetivosAprendizagem: string[];
+  orientacoesMetodologicas: string[];
   sumario: string[];
   alinhamento: LessonBlock[];
   avaliacao: {
@@ -135,22 +132,25 @@ export const SECONDARY_LESSON_PLAN: SecondaryLessonPlan = {
     tipologia: 'Consolidação prática e resolução de problemas',
     duracao: '90 minutos (1 bloco letivo)',
   },
-  contextualizacao: {
-    perfilTurma:
-      'Aula teórico-prática centrada no aluno para consolidar a transição da sintaxe teórica de SQL (MySQL) para a interpretação de dados reais através de um cenário investigativo.',
-    estrategiaInclusao:
-      'Exploração autónoma ou aos pares na aplicação web local, apoiada pelo Esquema E-R integrado e por pistas pedagógicas progressivas em três níveis (teórica, estrutural e quase-solução).',
-  },
   conteudos: [
     'Inspeção e estrutura relacional em MySQL 8.0: SHOW TABLES, DESCRIBE, chaves primárias (PK) e estrangeiras (FK).',
     'Filtragem e ordenação: SELECT, WHERE, ORDER BY, BETWEEN, LIKE e precedência lógica (AND / OR).',
     'Junção, agregação e cruzamento: INNER JOIN, COUNT(*), GROUP BY, HAVING, DISTINCT e subconsultas.',
   ],
   objetivosAprendizagem: [
-    'Interpretar um modelo relacional com quatro tabelas interligadas (PK/FK).',
-    'Formular consultas MySQL de complexidade crescente (Níveis 1 a 5).',
-    'Validar resultados e corrigir erros sintáticos ou lógicos com autonomia.',
-    'Fundamentar conclusões a partir dos registos obtidos no Relatório Final.',
+    'Interpretar um modelo relacional MySQL com quatro tabelas interligadas por chaves primárias (PK) e estrangeiras (FK).',
+    'Inspecionar a estrutura da base de dados através de comandos de metadados (SHOW TABLES e DESCRIBE).',
+    'Formular consultas SELECT de complexidade progressiva, aplicando filtragem lógica, ordenação, junções (INNER JOIN), agregação (COUNT, GROUP BY, HAVING) e subconsultas.',
+    'Detetar e corrigir autonomamente erros sintáticos ou lógicos (precedência AND/OR, formato DATETIME e duplicação de registos) a partir da validação imediata.',
+    'Sustentar conclusões factuais através do cruzamento de registos e evidências para emissão do Relatório Final.',
+  ],
+  orientacoesMetodologicas: [
+    'Aprendizagem baseada em investigação gamificada: os alunos assumem o papel de investigadores digitais e progridem sequencialmente por 5 níveis desbloqueáveis até identificar o responsável pelo desaparecimento do Núcleo-X9.',
+    'Experimentação segura individual ou aos pares: a consola MySQL local em modo estritamente read-only permite testar hipóteses e variantes sintáticas sem risco de alteração dos dados.',
+    'Mediação diferenciada por pistas graduais: incentivar a utilização progressiva das dicas (1.ª teórica, 2.ª estrutural, 3.ª quase-solução) apenas após formulação e teste de tentativas próprias.',
+    'Acompanhamento docente centrado no raciocínio relacional: privilegiar a análise da ordem lógica de execução SQL, precedência de operadores e leitura do Esquema E-R em vez da entrega direta do código.',
+    'Articulação com suporte impresso (Fichas em PDF): utilizar o separador Fichas para gerar fichas de trabalho em PDF dos níveis gamificados (com ou sem dicas e folha de soluções separada) para consolidação ou avaliação.',
+    'Síntese coletiva no fecho do bloco: confrontar soluções alternativas no Nível 5 (múltiplos INNER JOIN vs. subconsulta IN) e validar oralmente a cadeia de dedução obtida.',
   ],
   sumario: [
     'Contextualização do Mistério dos Dados e análise do esquema relacional MySQL (4 tabelas).',
