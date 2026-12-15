@@ -184,6 +184,8 @@ Feito com [React](https://react.dev/), [TypeScript](https://www.typescriptlang.o
 - As consultas são executadas no próprio computador. O código da aplicação só recorre a um serviço externo, o Google Fonts, para os tipos de letra.
 - Tem modo claro e escuro, navegação por teclado e versão para impressão do relatório.
 
-## Autoria
+## Autoria e licença
 
 Imaginado por [Nelson Garcia Barra](https://nelsonbarra.pt/) e gerado com o [Google AI Studio](https://aistudio.google.com/apps).
+
+Distribuído com a [licença MIT](LICENSE). Podes usar, adaptar e partilhar este projeto, incluindo nas tuas aulas, desde que mantenhas o aviso de direitos de autor e o texto da licença.
